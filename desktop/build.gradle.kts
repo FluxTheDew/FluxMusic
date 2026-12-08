@@ -17,4 +17,6 @@ dependencies {
 
 application {
     mainClass.set("com.flux.music.desktop.MainKt")
+    // Günlük her zaman UTF-8 (Türkçe harfler bozulmasın).
+    applicationDefaultJvmArgs = listOf("-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-Xmx256m")
 }

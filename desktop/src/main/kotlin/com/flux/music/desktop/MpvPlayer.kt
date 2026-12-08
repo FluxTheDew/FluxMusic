@@ -1,0 +1,391 @@
+package com.flux.music.desktop
+
+import com.flux.music.Library
+import com.flux.music.Logbook
+import com.flux.music.Net
+import com.flux.music.Platform
+import com.flux.music.Prefs
+import com.flux.music.QueueHost
+import com.flux.music.Song
+import com.flux.music.Suggestions
+import com.flux.music.Yt
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.StandardProtocolFamily
+import java.net.UnixDomainSocketAddress
+import java.nio.ByteBuffer
+import java.nio.channels.Channels
+import java.nio.channels.SocketChannel
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/**
+ * Masaüstü oynatıcısı: sıra mantığı Android'deki ExoPlayer davranışıyla aynı, sesi mpv
+ * çalıyor (JSON IPC). Sıraya dokunan her şey "player" iş parçacığında çalışır.
+ * Durum değerleri Media3 ile aynı: 1 boşta, 2 yükleniyor, 3 hazır, 4 bitti;
+ * tekrar 0 kapalı, 1 tek şarkı, 2 tüm sıra.
+ */
+class MpvPlayer(private val sock: File) : QueueHost {
+    private val exec = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "player").apply { isDaemon = true } }
+
+    // --- sadece player iş parçacığında ---
+    private val items = ArrayList<String>()
+    private var index = -1
+    private var want = false
+    private var state = 1
+    private var repeat = 0
+    private var nextAdds = 0
+    private var loadToken = 0
+    private var pendingSeekMs = 0L
+    private var errorsInRow = 0
+    private val retried = HashSet<String>()
+
+    // --- mpv'den gelen, her yerden okunur ---
+    @Volatile private var paused = true
+    @Volatile private var posMs = 0L
+    @Volatile private var durMs = 0L
+
+    /** Arayüzün okuduğu durum ve sıra (player iş parçacığında hazırlanır). */
+    @Volatile var snapshot: JSONObject = JSONObject().put("ready", false)
+        private set
+    @Volatile var queueIds: List<String> = emptyList()
+        private set
+    @Volatile var qrev = 0L
+        private set
+
+    val suggestions = Suggestions(this)
+
+    private lateinit var proc: Process
+    private lateinit var ch: SocketChannel
+    private val queueFile get() = File(Platform.dataDir, "queue.json")
+
+    // --- QueueHost (öneri motoru) ---
+    override fun ids(): List<String> = items.toList()
+    override fun currentId(): String? = items.getOrNull(index)
+    override fun hasNext(): Boolean = index + 1 < items.size
+    override fun repeatOff(): Boolean = repeat == 0
+    override fun ended(): Boolean = state == 4
+    override fun append(song: Song, startNow: Boolean) {
+        items.add(song.id)
+        changed()
+        if (startNow) { want = true; load(items.size - 1) }
+    }
+    override fun post(block: () -> Unit) {
+        exec.execute { runCatching(block).onFailure { Logbook.add("ERR", "oynatıcı: ${it.message}") } }
+    }
+
+    // --- başlat ---
+
+    fun start() {
+        sock.delete()
+        // FLUX_MPV_ARGS: ek mpv ayarları (ör. ses kartı olmayan test makinesinde --ao=null).
+        val extra = System.getenv("FLUX_MPV_ARGS")?.split(' ')?.filter { it.isNotBlank() } ?: emptyList()
+        proc = ProcessBuilder(
+            listOf(
+                "mpv", "--idle=yes", "--no-video", "--no-terminal", "--ytdl=no", "--no-config",
+                "--input-ipc-server=${sock.absolutePath}",
+                "--user-agent=${Net.UA}",
+                "--http-header-fields=Origin: https://www.youtube.com,Referer: https://www.youtube.com/",
+            ) + extra,
+        ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+        val until = System.currentTimeMillis() + 10_000
+        while (!sock.exists()) {
+            if (!proc.isAlive) throw IOException("mpv açılamadı (kurulu mu?)")
+            if (System.currentTimeMillis() > until) throw IOException("mpv yanıt vermiyor")
+            Thread.sleep(50)
+        }
+        ch = SocketChannel.open(StandardProtocolFamily.UNIX)
+        ch.connect(UnixDomainSocketAddress.of(sock.toPath()))
+        Thread(::readLoop, "mpv-events").apply { isDaemon = true }.start()
+        send("observe_property", 1, "pause")
+        send("observe_property", 2, "time-pos")
+        send("observe_property", 3, "duration")
+        post { restore(); buildSnapshot() }
+        exec.scheduleWithFixedDelay({ post { buildSnapshot() } }, 250, 250, TimeUnit.MILLISECONDS)
+        exec.scheduleWithFixedDelay({
+            post { suggestions.nearEnd(isPlaying(), durMs, posMs) }
+        }, 1, 1, TimeUnit.SECONDS)
+        exec.scheduleWithFixedDelay({ post { if (isPlaying()) save() } }, 10, 10, TimeUnit.SECONDS)
+    }
+
+    fun stop() {
+        runCatching { exec.submit { save() }.get(2, TimeUnit.SECONDS) }
+        runCatching { send("quit") }
+        runCatching { proc.waitFor(2, TimeUnit.SECONDS) }
+        if (::proc.isInitialized && proc.isAlive) proc.destroy()
+        sock.delete()
+    }
+
+    // --- mpv IPC ---
+
+    @Synchronized
+    private fun send(vararg cmd: Any) {
+        val line = JSONObject().put("command", JSONArray(cmd.toList())).toString() + "\n"
+        val buf = ByteBuffer.wrap(line.toByteArray())
+        while (buf.hasRemaining()) ch.write(buf)
+    }
+
+    private fun readLoop() {
+        val r = Channels.newReader(ch, Charsets.UTF_8).buffered()
+        while (true) {
+            val line = runCatching { r.readLine() }.getOrNull() ?: break
+            val o = runCatching { JSONObject(line) }.getOrNull() ?: continue
+            when (o.optString("event")) {
+                "property-change" -> when (o.optString("name")) {
+                    "pause" -> paused = o.optBoolean("data", true)
+                    "time-pos" -> if (!o.isNull("data")) posMs = (o.optDouble("data", 0.0) * 1000).toLong()
+                    "duration" -> if (!o.isNull("data")) durMs = (o.optDouble("data", 0.0) * 1000).toLong()
+                }
+                "file-loaded" -> post { onLoaded() }
+                "playback-restart" -> post { if (state == 2) state = 3 }
+                "end-file" -> {
+                    val reason = o.optString("reason")
+                    val err = o.optString("file_error")
+                    post { onEndFile(reason, err) }
+                }
+            }
+        }
+        Logbook.add("ERR", "mpv bağlantısı kapandı")
+    }
+
+    // --- çalma ---
+
+    private fun isPlaying() = state == 3 && want && !paused
+
+    /** i. şarkıyı yükle; adresi arka planda çözülür (indirilmişse dosya, değilse YouTube akışı). */
+    private fun load(i: Int, startMs: Long = 0) {
+        if (i !in items.indices) return
+        index = i
+        nextAdds = 0
+        state = 2
+        posMs = startMs
+        pendingSeekMs = startMs
+        val id = items[i]
+        durMs = (Library.get(id)?.durationSec ?: 0) * 1000
+        val tok = ++loadToken
+        Library.markPlayed(id)
+        post { suggestions.onQueueChanged() }
+        save()
+        Thread {
+            val url = runCatching { resolve(id) }
+            post {
+                if (tok != loadToken) return@post
+                url.onSuccess { u ->
+                    send("set_property", "pause", !want)
+                    send("loadfile", u, "replace")
+                }.onFailure { onError(it.message ?: "çözülemedi") }
+            }
+        }.start()
+    }
+
+    private fun resolve(id: String): String {
+        val s = Library.get(id) ?: throw IOException("şarkı kitaplıkta yok")
+        s.file?.let { f -> if (File(f).exists()) return f }
+        if (!s.isYt) throw IOException("dosya bulunamadı")
+        if (!Net.online()) throw IOException("çevrimdışı ve indirilmemiş")
+        return Yt.audio(s.videoId).url
+    }
+
+    private fun onLoaded() {
+        if (pendingSeekMs > 0) { send("seek", pendingSeekMs / 1000.0, "absolute"); pendingSeekMs = 0 }
+        state = 3
+        errorsInRow = 0
+        retried.clear()
+    }
+
+    private fun onEndFile(reason: String, err: String) {
+        when (reason) {
+            "eof" -> onEnded()
+            "error" -> onError(err.ifBlank { "çalınamadı" })
+            // "stop": yeni şarkı yüklenince öncekinin bitişi — yok say
+        }
+    }
+
+    private fun onEnded() {
+        when {
+            repeat == 1 -> load(index)
+            hasNext() -> load(index + 1)
+            repeat == 2 && items.isNotEmpty() -> load(0)
+            else -> { state = 4; buildSnapshot(); suggestions.onQueueChanged() }
+        }
+    }
+
+    private fun onError(msg: String) {
+        val id = currentId() ?: return
+        val s = Library.get(id)
+        Logbook.add("ERR", "${s?.title ?: id}: $msg")
+        if (!want) { state = 1; return }
+        // Süresi dolmuş YouTube adresi olabilir: bir kez taze adresle dene.
+        if (s?.isYt == true && !s.offline && Net.online() && retried.add(id)) {
+            Yt.forget(s.videoId); load(index, posMs); return
+        }
+        errorsInRow++
+        if (errorsInRow < items.size && hasNext() && Prefs.skipOffline) load(index + 1)
+        else { errorsInRow = 0; state = 1; want = false }
+    }
+
+    // --- kontroller (Bridge'den, player iş parçacığında) ---
+
+    fun play() {
+        if (items.isEmpty()) return
+        want = true
+        if (index < 0) index = 0
+        if (state == 1 || state == 4) load(index, if (state == 1) posMs else 0) else send("set_property", "pause", false)
+    }
+
+    fun pause() { want = false; send("set_property", "pause", true) }
+
+    fun toggle() { if (want && state != 4) pause() else play() }
+
+    fun next() {
+        when {
+            hasNext() -> { want = true; load(index + 1) }
+            repeat == 2 && items.isNotEmpty() -> { want = true; load(0) }
+        }
+    }
+
+    fun prev() {
+        if (posMs > 3000 || index <= 0) seek(0) else { load(index - 1) }
+    }
+
+    fun seek(ms: Long) {
+        posMs = ms
+        if (state == 3 || state == 2) send("seek", ms / 1000.0, "absolute") else pendingSeekMs = ms
+    }
+
+    fun jump(i: Int) { if (i in items.indices) { want = true; load(i) } }
+
+    fun cycleRepeat() {
+        repeat = when (repeat) { 0 -> 2; 2 -> 1; else -> 0 }
+        save(); suggestions.onQueueChanged()
+    }
+
+    /** mode: now | next | end | replace | shuffle | suggest (Android'deki doEnqueue ile aynı). */
+    fun enqueue(ids: List<String>, mode: String, start: Int) {
+        if (ids.isEmpty()) return
+        val count = items.size
+        val cur = index.coerceAtLeast(0)
+        when (mode) {
+            "replace", "shuffle" -> {
+                items.clear(); items.addAll(if (mode == "shuffle") ids.shuffled() else ids)
+                changed(); want = true
+                load(if (mode == "shuffle") 0 else start.coerceIn(0, items.size - 1))
+            }
+            "now" -> if (count == 0) {
+                items.addAll(ids); changed(); want = true; load(0)
+            } else {
+                items.addAll(cur + 1, ids); changed(); want = true; load(cur + 1)
+            }
+            "next" -> if (count == 0) {
+                items.addAll(ids); index = 0; changed(); nextAdds = ids.size - 1
+            } else {
+                val at = (cur + 1 + nextAdds).coerceAtMost(count)
+                items.addAll(at, ids); nextAdds += ids.size; changed()
+            }
+            else -> { // end, suggest
+                items.addAll(ids); if (count == 0) index = 0; changed()
+            }
+        }
+    }
+
+    fun move(from: Int, to: Int) {
+        if (from !in items.indices || to !in items.indices) return
+        items.add(to, items.removeAt(from))
+        index = when {
+            from == index -> to
+            from < index && to >= index -> index - 1
+            from > index && to <= index -> index + 1
+            else -> index
+        }
+        changed()
+    }
+
+    fun remove(i: Int) {
+        if (i !in items.indices) return
+        items.removeAt(i)
+        when {
+            i < index -> index--
+            i == index -> if (items.isEmpty()) { clear(); return } else { changed(); load(i.coerceAtMost(items.size - 1)); return }
+        }
+        changed()
+    }
+
+    fun clearUpcoming() {
+        if (index + 1 < items.size) { items.subList(index + 1, items.size).clear(); changed() }
+    }
+
+    fun clear() {
+        loadToken++
+        send("stop")
+        items.clear(); index = -1; state = 1; want = false; posMs = 0; durMs = 0
+        changed()
+    }
+
+    fun shuffleUpcoming() {
+        val from = index + 1
+        if (items.size - from < 2) return
+        val rest = items.subList(from, items.size).shuffled()
+        for (k in rest.indices) items[from + k] = rest[k]
+        changed()
+    }
+
+    // --- durum, kayıt ---
+
+    private fun changed() {
+        qrev++
+        queueIds = items.toList()
+        save()
+        // Android'deki gibi: sıra değişikliği öneri motoruna sonra bildirilir.
+        post { suggestions.onQueueChanged() }
+    }
+
+    /** Arayüz için durum; player iş parçacığında çağır. */
+    fun buildSnapshot(): JSONObject {
+        val id = currentId()
+        snapshot = JSONObject()
+            .put("ready", true)
+            .put("playing", isPlaying())
+            .put("want", want)
+            .put("state", state)
+            .put("index", index)
+            .put("count", items.size)
+            .put("pos", posMs.coerceAtLeast(0))
+            .put("dur", durMs)
+            .put("repeat", repeat)
+            .put("cur", id?.let { Library.get(it)?.uiJson() } ?: JSONObject.NULL)
+        return snapshot
+    }
+
+    private fun save() {
+        val o = JSONObject()
+            .put("ids", JSONArray(items))
+            .put("index", index)
+            .put("pos", posMs.coerceAtLeast(0))
+            .put("repeat", repeat)
+        runCatching {
+            val tmp = File(queueFile.parentFile, "queue.json.tmp")
+            tmp.writeText(o.toString())
+            tmp.renameTo(queueFile)
+        }
+    }
+
+    private fun restore() {
+        val o = runCatching { JSONObject(queueFile.readText()) }.getOrNull() ?: return
+        val ids = o.optJSONArray("ids") ?: return
+        var idx = o.optInt("index", 0)
+        for (i in 0 until ids.length()) {
+            val id = ids.getString(i)
+            if (Library.get(id) == null) { if (i < idx) idx--; continue }
+            items.add(id)
+        }
+        if (items.isEmpty()) return
+        index = idx.coerceIn(0, items.size - 1)
+        posMs = o.optLong("pos", 0)
+        repeat = o.optInt("repeat", 0)
+        queueIds = items.toList()
+        qrev++
+        Logbook.add("SYS", "sıra geri yüklendi: ${items.size} şarkı")
+    }
+}

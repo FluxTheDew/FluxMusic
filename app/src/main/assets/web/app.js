@@ -48,6 +48,8 @@
     });
   }
   const J = (s, d) => { try { return JSON.parse(s); } catch (e) { return d; } };
+  // Kapaklar: Android "https://fm.art/" isteğini yakalıyor; masaüstünde yerel sunucu (window.FM_ART).
+  const ART = window.FM_ART || "https://fm.art/";
   /** Köprü çağrısı hata verirse arayüz çökmesin: hatayı kaydet, varsayılanı dön. */
   const safe = (fn, d) => {
     try { return fn(); } catch (e) { showErr((e && e.message) || e); return d; }
@@ -75,13 +77,13 @@
    */
   function artHtml(song, remote) {
     let src = "";
-    if (song) src = remote ? (song.thumb || "") : "https://fm.art/" + encodeURIComponent(song.id) + (song.av ? "?v=" + song.av : "");
+    if (song) src = remote ? (song.thumb || "") : ART + encodeURIComponent(song.id) + (song.av ? "?v=" + song.av : "");
     return '<div class="art">' + (src ? '<img loading="lazy" src="' + esc(src) + '" onerror="this.remove()" alt="">' : "") + "</div>";
   }
 
   /** Liste kapağı (kendi resmin / YT kapağı / ilk şarkı): Kotlin "pl:<id>" isteğini çözüyor. */
   function coverUrl(p) {
-    return "https://fm.art/" + encodeURIComponent("pl:" + p.id) + "?v=" + (p.coverV || 0);
+    return ART + encodeURIComponent("pl:" + p.id) + "?v=" + (p.coverV || 0);
   }
   function coverHtml(p) {
     return '<div class="art"><img loading="lazy" src="' + esc(coverUrl(p)) + '" onerror="this.remove()" alt=""></div>';
@@ -772,7 +774,7 @@
     let src = "";
     if (it.kind === "pl") src = coverUrl(it);
     else if (it.kind === "list") src = it.thumb || "";
-    else src = it.known ? "https://fm.art/" + encodeURIComponent(it.id) + (it.av ? "?v=" + it.av : "") : (it.thumb || "");
+    else src = it.known ? ART + encodeURIComponent(it.id) + (it.av ? "?v=" + it.av : "") : (it.thumb || "");
     return '<div class="art">' + (src ? '<img loading="lazy" src="' + esc(src) + '" onerror="this.remove()" alt="">' : "") + "</div>";
   }
 
