@@ -1,10 +1,10 @@
 name: build
 
+# APK sadece elle (Actions → build → Run workflow) ya da v* etiketiyle derlenir.
+# Masaüstü uygulaması bitene kadar her push'ta APK derlenmiyor.
 on:
   push:
-    branches: ["**"]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
