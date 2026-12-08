@@ -10,7 +10,7 @@ import java.util.concurrent.Executors
  * Bilinen her şarkı ve kullanıcının listeleri. Hepsi telefonda, tek bir JSON
  * dosyasında: internet olmadan da arama, liste düzenleme, sıraya ekleme çalışır.
  *
- * Şarkı kimlikleri: "yt:<videoId>" (YouTube) ya da "local:<mediaStoreId>".
+ * Şarkı kimlikleri: "yt:<videoId>" (YouTube), "sc:<parçaId>" (SoundCloud) ya da "local:<mediaStoreId>".
  */
 data class Song(
     val id: String,
@@ -29,8 +29,12 @@ data class Song(
     val plays: Int = 0,
 ) {
     val isYt get() = id.startsWith("yt:")
+    val isSc get() = id.startsWith("sc:")
     val isLocal get() = id.startsWith("local:")
+    /** İnternetten çalınan (indirilebilir) şarkı: YouTube ya da SoundCloud. */
+    val isRemote get() = isYt || isSc
     val videoId get() = id.removePrefix("yt:")
+    val scId get() = id.removePrefix("sc:")
 
     /** İnternetsiz çalınabilir mi? */
     val offline: Boolean
@@ -58,6 +62,7 @@ data class Song(
         .put("dl", offline)
         .put("av", thumb.hashCode())
         .put("local", isLocal)
+        .put("sc", isSc)
         .put("liked", liked)
         .put("addedAt", addedAt)
         .put("playedAt", playedAt)
@@ -125,7 +130,8 @@ object Library {
 
     fun init(dir: File) {
         store = File(dir, "library.json")
-        musicDir = File(dir, "music").apply { mkdirs() }
+        musicDir = Prefs.get("dlDir").ifBlank { null }?.let { File(it) }?.takeIf { it.isDirectory || it.mkdirs() }
+            ?: File(dir, "music").apply { mkdirs() }
         artDir = File(dir, "art").apply { mkdirs() }
         coverDir = File(dir, "covers").apply { mkdirs() }
         load()
@@ -182,7 +188,7 @@ object Library {
 
     /** Eskiyle birleştir; daha iyi kapak geldiyse önbellekteki eski kapağı sil. */
     private fun merge(old: Song?, s0: Song): Song {
-        val s = s0.copy(thumb = Yt.fixThumb(s0.thumb))
+        val s = if (s0.isYt) s0.copy(thumb = Yt.fixThumb(s0.thumb)) else s0
         if (old == null) return s
         val thumb = Yt.betterThumb(old.thumb, s.thumb)
         if (thumb != old.thumb) artFile(old.id).delete()
@@ -225,7 +231,7 @@ object Library {
     /** İndirilen dosyayı sil; şarkı kitaplıkta kalır (çevrimiçi çalınabilir). */
     fun deleteDownload(id: String) {
         val s = get(id) ?: return
-        if (s.isYt) {
+        if (s.isRemote) {
             s.file?.let { File(it).delete() }
             setFile(id, null)
         }
@@ -252,7 +258,17 @@ object Library {
         return found.size
     }
 
-    fun usedBytes(): Long = musicDir.listFiles()?.sumOf { it.length() } ?: 0L
+    /** İndirilen şarkıların kapladığı yer (klasördeki başka dosyalar sayılmaz). */
+    fun usedBytes(): Long = all().filter { it.isRemote }.sumOf { s -> s.file?.let { File(it).length() } ?: 0L }
+
+    /** İndirme klasörünü değiştir (yeni indirmeler oraya; eskiler yerinde kalır). */
+    fun setMusicDir(dir: File) {
+        if (!dir.isDirectory && !dir.mkdirs()) throw java.io.IOException("klasör oluşturulamadı: $dir")
+        if (!dir.canWrite()) throw java.io.IOException("klasöre yazılamıyor: $dir")
+        musicDir = dir
+        Prefs.set("dlDir", dir.absolutePath)
+        rev++
+    }
 
     // --- listeler ---------------------------------------------------------------
 

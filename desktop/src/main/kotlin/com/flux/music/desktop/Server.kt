@@ -79,7 +79,7 @@ class Server(private val webDir: File, private val bridge: Bridge, port: Int) {
             // Köprü (window.FM) app.js'ten önce yüklensin; anahtar sayfaya gömülü.
             val html = bytes.toString(Charsets.UTF_8).replace(
                 "<script src=\"app.js\"></script>",
-                "<script>window.FM_TOKEN=\"$token\";window.FM_ART=\"/art/\";</script>" +
+                "<script>window.FM_TOKEN=\"$token\";window.FM_ART=\"/art/\";window.FM_DESKTOP=true;</script>" +
                     "<script src=\"fm-shim.js\"></script>\n  <script src=\"app.js\"></script>",
             )
             check(html.contains("fm-shim.js")) { "index.html'de app.js betiği bulunamadı" }
@@ -114,7 +114,7 @@ class Server(private val webDir: File, private val bridge: Bridge, port: Int) {
         }
         val f = Library.artFile(id)
         if (!f.isFile && id !in noArt) {
-            Library.get(id)?.takeIf { it.isYt && Net.online() }?.let { Downloads.saveArt(it) }
+            Library.get(id)?.takeIf { it.isRemote && Net.online() }?.let { Downloads.saveArt(it) }
             if (!f.isFile) noArt.add(id)
         }
         return f

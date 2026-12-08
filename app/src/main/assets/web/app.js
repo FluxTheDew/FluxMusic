@@ -12,6 +12,16 @@
   const $ = (s, r) => (r || document).querySelector(s);
   const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
   const FM = window.FM || mockBridge();
+  // Masaüstü (yerel sunucu + mpv): telefona özgü yazılar/ayarlar gizlenir, geniş ekran düzeni.
+  const DESKTOP = !!window.FM_DESKTOP;
+  if (DESKTOP) {
+    document.documentElement.classList.add("desktop");
+    // Maskot yok: logo ULL-DPI'deki gibi FLUX::MUSIC.
+    const br = document.querySelector(".topbar .brand");
+    if (br) br.innerHTML = "FLUX<b>::</b>MUSIC";
+  }
+  const DEV = DESKTOP ? "bilgisayar" : "telefon";
+  const DEV_UP = DESKTOP ? "BİLGİSAYAR" : "TELEFON";
   // Teşhis: Kotlin "başladı / hazır" ve dokunuş sayısını görsün (arayüz açılmazsa teşhis penceresi).
   try { if (FM.boot) FM.boot("start"); } catch (e) { /* yok */ }
   document.addEventListener("pointerdown", () => { try { if (FM.touch) FM.touch(); } catch (e) { /* yok */ } }, true);
@@ -105,6 +115,12 @@
   let qrev = -1, lrev = -1, drev = -1, lastIndex = -2;
   let lib = [];
   let prefs = J(safe(() => FM.prefs(), "{}"), {});
+  // Masaüstü arayüz modu: "yt" (YouTube Music) ya da "sc" (SoundCloud). Arama, ana sayfa,
+  // menü ve çalan sayfası moda göre değişir; kitaplık ve sıra ortak.
+  let MODE = DESKTOP && prefs.mode === "sc" ? "sc" : "yt";
+  document.documentElement.dataset.mode = MODE;
+  /** Şarkı bu modun kaynağından mı (yerel/YouTube → yt, SoundCloud → sc)? */
+  const inMode = (x) => (MODE === "sc" ? !!(x.sc || String(x.id || "").startsWith("sc:")) : !(x.sc || String(x.id || "").startsWith("sc:")));
   let tab = "home";
   let playerOpen = false;
   let settingsOpen = false;
@@ -120,14 +136,15 @@
       if (pg) pg.scrollTo({ top: 0, behavior: "smooth" });
     }
     tab = t;
-    $$(".bnav button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === t)));
+    $$(".bnav button[data-tab], #topnav button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === t)));
+    if (t === "feed" && DESKTOP) renderFeed();
     $$(".view").forEach((v) => v.classList.toggle("is-active", v.dataset.view === t));
     if (t === "lib") renderLib();
     if (t === "search") renderSearchState();
     if (t === "home") renderHome();
     renderMini();
   }
-  $$(".bnav button").forEach((b) => b.addEventListener("click", () => {
+  $$(".bnav button[data-tab], #topnav button").forEach((b) => b.addEventListener("click", () => {
     // Alt menü her yerde: açık sayfaları kapatıp sekmeye git.
     closeMenu(); closePlayer(); closeSettings();
     closeSheetAll();
@@ -181,8 +198,17 @@
   }
 
   /** Tam ekran sayfalar alt menünün (ve mini çaların) üstünde bitsin. */
+  const wide = () => DESKTOP && window.matchMedia("(min-width: 900px)").matches;
   function layoutChrome() {
     const mini = $("#mini");
+    if (wide()) {
+      // Masaüstü: menü solda; sayfalar üst çubuk ile alttaki çalar arasında.
+      const r = document.documentElement.style;
+      r.setProperty("--chrome", (!mini.hidden ? Math.round(window.innerHeight - mini.getBoundingClientRect().top) : 0) + "px");
+      r.setProperty("--top", Math.round($(".topbar").getBoundingClientRect().bottom) + "px");
+      r.setProperty("--side", Math.round($(".bnav").getBoundingClientRect().right) + "px");
+      return;
+    }
     const top = !mini.hidden ? mini.getBoundingClientRect().top : $(".bnav").getBoundingClientRect().top;
     document.documentElement.style.setProperty("--chrome", Math.max(0, Math.round(window.innerHeight - top)) + "px");
   }
@@ -193,6 +219,7 @@
   function openPlayer() {
     playerOpen = true;
     showOver($("#player"));
+    if (DESKTOP) renderScPage();
     renderMini();
     $("#now-page").scrollTop = 0;
   }
@@ -226,7 +253,9 @@
     if (p) replay(p, "a-in");
     $("#settings .page").scrollTop = 0;
     if (k === "log") pollLogs();
-    if (k === "dl") { renderDownloads(); renderStats(); }
+    if (k === "dl") { renderDownloads(); renderStats(); renderDirs(); }
+    if (k === "local") renderDirs();
+    if (k === "acct") { renderAccount(); renderSc(); }
     if (k === "anim") renderAnim();
   }
   function showSetMenu(animate) {
@@ -532,7 +561,7 @@
     if (!first || first === "—") return;
     if (!S.online) { toast("internet yok", true); return; }
     toast("⌕ " + first);
-    call("search", first, "artists").then((arr) => {
+    call("search", first, "artists", S.cur && S.cur.sc ? "sc" : "yt").then((arr) => {
       const list = (arr || []).filter((x) => x.kind === "artist");
       if (!list.length) { toast("sanatçı bulunamadı", true); return; }
       const want = norm(first);
@@ -720,7 +749,9 @@
     const m = $("#mini");
     const c = S.cur;
     const wasHidden = m.hidden;
-    m.hidden = playerOpen || !c;
+    // Masaüstünde çalar çubuğu "şu an çalıyor" açıkken de görünür (kontroller elinin altında).
+    m.hidden = (playerOpen && !wide()) || !c;
+    m.classList.toggle("is-open", playerOpen);
     if (m.hidden !== wasHidden || !renderMini.laid) { renderMini.laid = true; layoutChrome(); }
     if (m.hidden) return;
     if (c.id !== miniId) {
@@ -734,11 +765,14 @@
     b.textContent = playing ? "❚❚" : "▶";
     b.classList.toggle("is-on", !!S.playing);
     $("#mini-prog").style.width = S.dur ? ((S.pos / S.dur) * 100).toFixed(2) + "%" : "0";
+    if (DESKTOP) renderBar(c, playing);
   }
   $("#mini").addEventListener("click", (e) => {
     if (e.target.closest("#mini-play")) { FM.toggle(); setTimeout(poll, 100); return; }
     if (e.target.closest("#mini-next")) { FM.next(); setTimeout(poll, 100); return; }
-    openPlayer();
+    // Masaüstü çalar çubuğu: kendi düğmeleri var; sadece kapak/başlık "şu an çalıyor"u açar.
+    if (DESKTOP && (e.target.closest(".pb-ctl, .pb-acts, .pb-right, .pb-seek") || (wide() && !e.target.closest("#mini-art, .t")))) return;
+    if (playerOpen) closePlayer(); else openPlayer();
   });
 
   // --- ANA SAYFA -------------------------------------------------------------------------------------
@@ -747,21 +781,25 @@
     get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* yok */ } },
   };
-  let ytHome = J(store.get("fm.home"), null); // {at, acct, data:[{title, strap, rows, items}]}
+  // Moda göre ana sayfa önbelleği: {at, acct, data:[{title, strap, rows, items}]}
+  const homes = { yt: J(store.get("fm.home"), null), sc: J(store.get("fm.home.sc"), null) };
   let homeBusy = false;
   let homeItems = [];
 
   /** YT Music ana sayfası (girişliyse sana özel). 20 dk'da bir tazelenir. */
   function loadHome(force) {
     if (!S.online || homeBusy) return;
-    const fresh = ytHome && Date.now() - ytHome.at < 20 * 60e3 && ytHome.acct === !!acct.loggedIn;
+    const m = MODE;
+    const logged = !!(m === "sc" ? sc.loggedIn : acct.loggedIn);
+    const h0 = homes[m];
+    const fresh = h0 && Date.now() - h0.at < 20 * 60e3 && h0.acct === logged;
     if (!force && fresh) return;
     homeBusy = true;
-    if (!ytHome || force) spinner($("#home-spin"), true);
-    call("home").then((d) => {
-      ytHome = { at: Date.now(), acct: !!acct.loggedIn, data: d || [] };
-      store.set("fm.home", JSON.stringify(ytHome));
-      if (tab === "home") renderHome();
+    if (!h0 || force) spinner($("#home-spin"), true);
+    call("home", m).then((d) => {
+      homes[m] = { at: Date.now(), acct: logged, data: d || [] };
+      store.set(m === "sc" ? "fm.home.sc" : "fm.home", JSON.stringify(homes[m]));
+      if (tab === "home" && MODE === m) renderHome();
     }).catch((e) => {
       if (force) toast("ana sayfa alınamadı: " + e.message, true);
     }).finally(() => {
@@ -783,31 +821,34 @@
     const byId = new Map(lib.map((x) => [x.id, x]));
     const known = (x) => (byId.has(x.id) ? Object.assign({}, x, byId.get(x.id), { kind: "song", known: true }) : x);
     const now = Date.now();
-    const played = lib.filter((x) => x.playedAt > 0);
+    const mlib = DESKTOP ? lib.filter(inMode) : lib;
+    const played = mlib.filter((x) => x.playedAt > 0);
     const recent = played.slice().sort((a, b) => b.playedAt - a.playedAt).slice(0, 20);
     const top = played.slice().sort((a, b) => (b.plays || 0) - (a.plays || 0) || b.playedAt - a.playedAt).slice(0, 27);
-    const forgotten = lib.filter((x) => (x.liked || (x.plays || 0) >= 3) && (!x.playedAt || now - x.playedAt > 14 * 864e5))
+    const forgotten = mlib.filter((x) => (x.liked || (x.plays || 0) >= 3) && (!x.playedAt || now - x.playedAt > 14 * 864e5))
       .sort((a, b) => (b.plays || 0) - (a.plays || 0)).slice(0, 20);
-    const fresh = lib.slice().sort((a, b) => b.addedAt - a.addedAt).slice(0, 20);
-    const pls = J(FM.playlists(), []);
-    const yt = (S.online && ytHome && ytHome.data) || [];
+    const fresh = mlib.slice().sort((a, b) => b.addedAt - a.addedAt).slice(0, 20);
+    const pls = J(FM.playlists(), []).filter((p) => !DESKTOP || (MODE === "sc" ? p.sc : !p.sc));
+    const hm = homes[MODE];
+    const yt = (S.online && hm && hm.data) || [];
+    const SRC = MODE === "sc" ? "SC" : "YT";
     const mine = (arr) => arr.map((x) => Object.assign({}, x, { kind: "song", known: true }));
 
     const secs = [];
-    if (!yt.length && top.length) secs.push({ title: "Hızlı seçim", strap: "en çok dinlediklerin", style: "grid", items: mine(top), src: "TELEFON" });
+    if (!yt.length && top.length) secs.push({ title: "Hızlı seçim", strap: "en çok dinlediklerin", style: DESKTOP ? "cards" : "grid", items: mine(top), src: DEV_UP });
     yt.forEach((sec, i) => secs.push({
       title: sec.title, strap: sec.strap,
-      style: sec.rows ? "rows" : (i === 0 && sec.items.length >= 6 ? "grid" : "cards"),
-      items: sec.items.map((x) => (x.kind === "song" ? known(x) : x)), src: "YT",
+      style: sec.rows ? "rows" : (i === 0 && sec.items.length >= 6 && !DESKTOP ? "grid" : "cards"),
+      items: sec.items.map((x) => (x.kind === "song" ? known(x) : x)), src: SRC,
     }));
-    if (recent.length) secs.push({ title: "Son dinlenenler", strap: "bu telefonda", style: "cards", items: mine(recent), src: "TELEFON" });
-    if (forgotten.length) secs.push({ title: "Unutulan favoriler", strap: "bir süredir çalmadın", style: "cards", items: mine(forgotten), src: "TELEFON" });
+    if (recent.length) secs.push({ title: "Son dinlenenler", strap: "bu " + DEV + "da", style: "cards", items: mine(recent), src: DEV_UP });
+    if (forgotten.length) secs.push({ title: "Unutulan favoriler", strap: "bir süredir çalmadın", style: "cards", items: mine(forgotten), src: DEV_UP });
     if (pls.length) secs.push({
-      title: "Listelerin", style: "cards", src: "TELEFON",
-      items: pls.map((p) => ({ kind: "pl", id: p.id, title: p.name, artist: p.count + " şarkı" + (p.yt ? " · YT" : ""), coverV: p.coverV })),
+      title: "Listelerin", style: "cards", src: DEV_UP,
+      items: pls.map((p) => ({ kind: "pl", id: p.id, title: p.name, artist: p.count + " şarkı" + (p.yt ? (p.sc ? " · SC" : " · YT") : ""), coverV: p.coverV })),
     });
-    if (yt.length && top.length) secs.push({ title: "Çok dinlediklerin", style: "grid", items: mine(top), src: "TELEFON" });
-    if (fresh.length) secs.push({ title: "Yeni eklenenler", style: "cards", items: mine(fresh), src: "TELEFON" });
+    if (yt.length && top.length) secs.push({ title: "Çok dinlediklerin", style: DESKTOP ? "cards" : "grid", items: mine(top), src: DEV_UP });
+    if (fresh.length) secs.push({ title: "Yeni eklenenler", style: "cards", items: mine(fresh), src: DEV_UP });
 
     // Yeniden çizerken kaydırma yerleri kaybolmasın.
     const keep = {};
@@ -817,13 +858,13 @@
     if (!secs.length) {
       el.innerHTML = '<div class="panel home-empty"><div class="panel-head"><h2>HOŞ GELDİN</h2></div>' +
         '<p class="panel-desc">Henüz dinlediğin bir şey yok. YouTube Music hesabınla giriş yaparsan sana özel ana sayfa ve listelerin gelir; ' +
-        "ya da ARA'dan şarkı bul, telefondaki müzikleri tara.</p>" +
+        "ya da ARA'dan şarkı bul, " + DEV + "daki müzikleri tara.</p>" +
         '<div class="row-btns"><button class="btn btn-solid" type="button" id="he-login">◉ GİRİŞ YAP</button>' +
         '<button class="btn" type="button" data-go="search">⌕ ARA</button>' +
-        '<button class="btn btn-ghost" type="button" id="he-scan">◆ TELEFONU TARA</button></div></div>';
+        '<button class="btn btn-ghost" type="button" id="he-scan">◆ ' + (DESKTOP ? "MÜZİK KLASÖRÜ SEÇ" : "TELEFONU TARA") + "</button></div></div>";
       const lg = $("#he-login");
       if (acct.loggedIn) lg.remove(); else lg.addEventListener("click", () => $("#acct-login").click());
-      $("#he-scan").addEventListener("click", () => $("#scan").click());
+      $("#he-scan").addEventListener("click", () => (DESKTOP ? $("#local-pick") : $("#scan")).click());
       return;
     }
     const cur = S.cur && S.cur.id;
@@ -842,7 +883,10 @@
           '<div class="nm">' + esc(it.title) + '</div><div class="ar">' + esc(it.artist || "") + "</div></button>";
       }).join("");
       return '<section class="hs"><div class="hs-head"><div class="tt">' + (sec.strap ? '<div class="st">' + esc(sec.strap) + "</div>" : "") +
-        "<h2>" + esc(sec.title) + '</h2></div><span class="src">' + sec.src + "</span></div>" +
+        "<h2>" + esc(sec.title) + "</h2></div>" +
+        (DESKTOP && sec.style !== "rows" ? '<div class="hs-nav"><button type="button" class="hs-more">Diğer</button>' +
+          '<button type="button" class="hs-arrow" data-dir="-1">‹</button><button type="button" class="hs-arrow" data-dir="1">›</button></div>' : "") +
+        '<span class="src">' + sec.src + "</span></div>" +
         '<div class="hscroll hs-' + sec.style + '" data-sec="' + esc(key) + '">' + cells + "</div></section>";
     }).join("");
     $$(".hscroll", el).forEach((h) => { if (keep[h.dataset.sec]) h.scrollLeft = keep[h.dataset.sec]; });
@@ -938,7 +982,7 @@
       el.innerHTML = shown.map((p) =>
         '<div class="row pl-row" data-pl="' + esc(p.id) + '">' +
         coverHtml(p) +
-        '<div class="t"><div class="nm">' + esc(p.name) + '</div><div class="ar">' + (p.yt ? '<span class="yt-tag">YT</span> · ' : "") + p.count + " şarkı · " +
+        '<div class="t"><div class="nm">' + esc(p.name) + '</div><div class="ar">' + (p.yt ? '<span class="yt-tag">' + (p.sc ? "SC" : "YT") + "</span> · " : "") + p.count + " şarkı · " +
         (p.dl === p.count && p.count ? '<span class="dl">↓ hepsi indirili</span>' : p.dl + " indirili") + "</div></div>" +
         '<button class="more" type="button" data-act="plmore">⋯</button></div>').join("");
       return;
@@ -983,7 +1027,8 @@
       { g: "≡", t: "Yeni liste", fn: () => ask("YENİ LİSTE", "", (name) => { FM.createPlaylist(name, "[]"); toast("≡ oluşturuldu: " + name); libMode = "lists"; renderLib(); }) },
       { g: "⇣", t: "YouTube linkinden al", fn: () => ask("YOUTUBE / YT MUSIC LİNKİ", "", (url) => importLink(url), { placeholder: "https://music.youtube.com/playlist?list=…", ok: "AL" }) },
       acct.loggedIn && { g: "↻", t: "YouTube kitaplığını eşitle", fn: syncAccount },
-      { g: "◆", t: "Telefondaki müzikleri tara", fn: () => $("#scan").click() },
+      sc.loggedIn && { g: "↻", t: "SoundCloud kitaplığını eşitle", fn: scSync },
+      { g: "◆", t: DESKTOP ? "Müzik klasörü seç" : "Telefondaki müzikleri tara", fn: () => (DESKTOP ? $("#local-pick") : $("#scan")).click() },
     ],
   }));
   $("#lib-q").addEventListener("input", () => { libLimit = LIB_LIMIT; renderLib(); });
@@ -1016,7 +1061,9 @@
 
   /** Açık sayfanın altındakiler: albümden geri dönünce sanatçı sayfasına dön. */
   const shStack = [];
-  function openSheet(data) {
+  const fwdStack = [];
+  function openSheet(data, fromFwd) {
+    if (!fromFwd) fwdStack.length = 0;
     const open = !$("#sheet").hidden && !$("#sheet").classList.contains("a-out");
     if (open && sh) { sh._scroll = $("#sheet-body").scrollTop; shStack.push(sh); } else shStack.length = 0;
     sh = data;
@@ -1028,12 +1075,14 @@
   function closeSheet() {
     spinner($("#sheet-spin"), false);
     if (shStack.length) {
+      if (sh) fwdStack.push(sh);
       sh = shStack.pop();
       replay($("#sheet-body"), "a-sw");
       renderSheet();
       $("#sheet-body").scrollTop = sh._scroll || 0;
       return;
     }
+    if (sh) fwdStack.push(sh);
     hideOver($("#sheet"));
     sh = null;
   }
@@ -1051,7 +1100,7 @@
     else {
       const img = sh.kind === "pl" ? coverHtml(sh)
         : '<div class="art">' + (sh.thumb ? '<img src="' + esc(sh.thumb) + '" onerror="this.remove()" alt="">' : "") + "</div>";
-      const sub = sh.kind === "artist" ? "sanatçı" : sh.kind === "pl" ? (sh.yt ? "YouTube" : "liste") : sh.kind === "virt" ? "beğenilenler" : "YouTube";
+      const sub = sh.kind === "artist" ? "sanatçı" : sh.kind === "pl" ? (sh.yt ? (sh.sc ? "SoundCloud" : "YouTube") : "liste") : sh.kind === "virt" ? "beğenilenler" : "YouTube";
       const btns = (sh.kind === "pl" ? '<button class="btn btn-ghost" type="button" data-hero="cover">▣ KAPAK</button>' : "") +
         (sh.kind === "artist" && sh.allId ? '<button class="btn btn-ghost" type="button" data-hero="all">TÜM ŞARKILAR →</button>' : "");
       hero.innerHTML = img + '<div class="t"><div class="nm">' + esc(sh.name || "") + '</div><div class="ar">' + sub + "</div>" + btns + "</div>";
@@ -1101,7 +1150,7 @@
   function openPlaylist(id) {
     const p = J(FM.playlist(id), null);
     if (!p) { toast("liste bulunamadı", true); return; }
-    openSheet({ kind: "pl", id: p.id, name: p.name, songs: p.songs, coverV: p.coverV, yt: p.yt });
+    openSheet({ kind: "pl", id: p.id, name: p.name, songs: p.songs, coverV: p.coverV, yt: p.yt, sc: p.sc });
   }
   function reloadSheet() {
     if (sh && sh.kind === "pl") {
@@ -1245,7 +1294,7 @@
         { g: "↳", t: "Sıradaki olarak ekle", fn: () => enqueue(p.songs, "next") },
         { g: "＋", t: "Sıranın sonuna ekle", fn: () => enqueue(p.songs, "end") },
         { g: "↓", t: "Hepsini indir", fn: () => { const n = FM.download(JSON.stringify(p.songs)); toast(n ? "↓ " + n + " şarkı indiriliyor" : "hepsi zaten indirili"); } },
-        p.yt && { g: "↻", t: "YouTube'dan tazele", fn: () => {
+        p.yt && { g: "↻", t: (p.sc ? "SoundCloud" : "YouTube") + "'dan tazele", fn: () => {
           if (!S.online) { toast("internet yok", true); return; }
           toast("↻ tazeleniyor…");
           call("syncList", pid).then((d) => { toast("↻ " + d.songs + " şarkı"); reloadSheet(); }).catch((e) => toast(e.message, true));
@@ -1297,6 +1346,7 @@
     if (auto && q === sLastQ && sFilter === sLastF) return;
     if (!auto) $("#s-q").blur();
     if (/^(https?:\/\/)?([\w-]+\.)?(youtube\.com|youtu\.be)\//i.test(q)) { importLink(q); return; }
+    if (DESKTOP && tab !== "search") go("search");
     if (!S.online) { renderSearchState(); toast("internet yok", true); return; }
     sLastQ = q;
     const f = sFilter;
@@ -1305,7 +1355,7 @@
     renderSearch();
     $("#s-sec").innerHTML = "";
     spinner($("#s-spin"), true);
-    call("search", q, f).then((arr) => {
+    call("search", q, f, MODE).then((arr) => {
       if (q !== sLastQ || f !== sFilter) return;
       sResults = arr || [];
       spinner($("#s-spin"), false);
@@ -1482,6 +1532,10 @@
   let acct = J(safe(() => FM.account(), "{}"), { loggedIn: false });
   let arev = -1;
   let syncBusy = false;
+  // SoundCloud (sadece masaüstünde); renderAccount da kullandığı için burada tanımlı.
+  let sc = DESKTOP ? J(safe(() => FM.scAccount(), "{}"), { loggedIn: false }) : { loggedIn: false };
+  let screv = -1;
+  let scBusy = false;
 
   function renderAccount() {
     $("#acct-out").hidden = !!acct.loggedIn;
@@ -1496,6 +1550,7 @@
       ma.dataset.src = mp;
       ma.innerHTML = mp ? '<img src="' + esc(mp) + '" onerror="this.remove()" alt="">' : "";
     }
+    if (DESKTOP && typeof renderSc === "function") renderSc();
     if (!acct.loggedIn) return;
     $("#acct-name").textContent = acct.name || "YouTube hesabı";
     const when = acct.syncedAt ? "son eşitleme " + new Date(acct.syncedAt).toLocaleString("tr-TR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "henüz eşitlenmedi";
@@ -1527,17 +1582,102 @@
     });
   }
 
+  /**
+   * Masaüstü: giriş sayfası varsayılan tarayıcıda açılır, uygulama oturum açılmasını
+   * bekler. Beklerken düğmeye tekrar basmak girişi iptal eder.
+   */
+  function desktopLogin(btn, name, onDone) {
+    if (btn.dataset.busy) { FM.loginCancel(); return; }
+    btn.dataset.busy = "1";
+    const label = btn.textContent;
+    btn.textContent = "TARAYICIDA GİRİŞ BEKLENİYOR… (İPTAL)";
+    toast("tarayıcında " + name + " hesabına giriş yap");
+    call(name === "SoundCloud" ? "scLogin" : "login").then((d) => {
+      if (!d.ok) toast("giriş tamamlanmadı");
+      onDone(d.ok);
+    }).catch((e) => toast("giriş: " + e.message, true)).finally(() => {
+      delete btn.dataset.busy;
+      btn.textContent = label;
+    });
+  }
+
   $("#acct-login").addEventListener("click", () => {
     if (!S.online) { toast("internet yok", true); return; }
+    if (DESKTOP) {
+      if (settingsOpen && setPage !== "acct") openSub("acct");
+      desktopLogin($("#acct-login"), "YouTube", () => { acct = J(FM.account(), acct); renderAccount(); });
+      return;
+    }
     FM.login();
   });
-  $("#acct-logout").addEventListener("click", () => confirmDo("YouTube hesabından çıkılsın mı? Eşitlenmiş listeler ve indirilenler telefonda kalır.", () => {
+  $("#acct-logout").addEventListener("click", () => confirmDo("YouTube hesabından çıkılsın mı? Eşitlenmiş listeler ve indirilenler " + DEV + "da kalır.", () => {
     FM.logout();
     acct = J(FM.account(), { loggedIn: false });
     renderAccount();
     toast("çıkış yapıldı");
   }));
   $("#acct-sync").addEventListener("click", syncAccount);
+
+  // --- SOUNDCLOUD (masaüstü) ---------------------------------------------------------------------
+
+  function renderSc() {
+    if (!DESKTOP) return;
+    $("#sc-out").hidden = !!sc.loggedIn;
+    $("#sc-in").hidden = !sc.loggedIn;
+    $("#sc-badge").textContent = sc.loggedIn ? "BAĞLI" : "GİRİŞ YOK";
+    $("#sc-badge").className = "badge" + (sc.loggedIn ? " red" : "");
+    const parts = [];
+    if (acct.loggedIn) parts.push("YT: " + (acct.name || "bağlı"));
+    if (sc.loggedIn) parts.push("SC: " + (sc.name || "bağlı"));
+    $("#sm-acct").textContent = parts.length ? parts.join(" · ") : "YouTube Music, SoundCloud";
+    if (!sc.loggedIn) return;
+    $("#sc-name").textContent = sc.name || "SoundCloud hesabı";
+    const when = sc.syncedAt ? "son eşitleme " + new Date(sc.syncedAt).toLocaleString("tr-TR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "henüz eşitlenmedi";
+    $("#sc-sub").textContent = (sc.handle ? sc.handle + " · " : "") + (S.scSyncing ? "eşitleniyor " + S.scSyncing : when);
+    const ph = $("#sc-photo");
+    const want = sc.photo || "";
+    if (ph.dataset.src !== want) {
+      ph.dataset.src = want;
+      ph.innerHTML = want ? '<img src="' + esc(want) + '" onerror="this.remove()" alt="">' : "";
+    }
+    $("#sc-sync").disabled = scBusy;
+  }
+
+  function scSync() {
+    if (scBusy) return;
+    if (!S.online) { toast("internet yok", true); return; }
+    scBusy = true;
+    renderSc();
+    spinner($("#sc-spin"), true);
+    call("scSync").then((d) => {
+      toast("↻ SoundCloud: " + d.lists + " liste · " + d.songs + " şarkı");
+      libMode = "lists";
+      if (tab === "lib") renderLib();
+    }).catch((e) => toast("eşitlenemedi: " + e.message, true)).finally(() => {
+      scBusy = false;
+      spinner($("#sc-spin"), false);
+      sc = J(FM.scAccount(), sc);
+      renderSc();
+    });
+  }
+
+  if (DESKTOP) {
+    $("#sc-login").addEventListener("click", () => {
+      if (!S.online) { toast("internet yok", true); return; }
+      desktopLogin($("#sc-login"), "SoundCloud", (ok) => {
+        sc = J(FM.scAccount(), sc);
+        renderSc();
+        if (ok) { toast("◉ SoundCloud bağlandı — kitaplık eşitleniyor"); scSync(); }
+      });
+    });
+    $("#sc-sync").addEventListener("click", scSync);
+    $("#sc-logout").addEventListener("click", () => confirmDo("SoundCloud hesabından çıkılsın mı? Eşitlenmiş listeler ve indirilenler bilgisayarda kalır.", () => {
+      FM.scLogout();
+      sc = J(FM.scAccount(), { loggedIn: false });
+      renderSc();
+      toast("çıkış yapıldı");
+    }));
+  }
   $("#me").addEventListener("click", () => {
     if (acct.loggedIn) {
       menu({
@@ -1610,6 +1750,8 @@
 
   $("#scan").addEventListener("click", () => {
     const b = $("#scan");
+    if (b.disabled) return;
+    const html = b.innerHTML;
     b.disabled = true;
     b.textContent = "TARANIYOR…";
     call("scanLocal").then((d) => {
@@ -1617,9 +1759,31 @@
       renderStats();
     }).catch((e) => toast(e.message, true)).finally(() => {
       b.disabled = false;
-      b.textContent = "TELEFONU TARA";
+      b.innerHTML = html;
     });
   });
+
+  // Masaüstü: klasörler (sistemin kendi klasör seçme penceresi açılır).
+  function renderDirs() {
+    if (!DESKTOP) return;
+    const d = J(safe(() => FM.dirs(), "{}"), {});
+    $("#dl-dir").textContent = d.dl || "—";
+    $("#local-dir").textContent = d.local || "—";
+  }
+  function pickDir(btn, what, done) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    call(what).then((d) => { if (d.path) done(d); }).catch((e) => toast(e.message, true))
+      .finally(() => { btn.disabled = false; renderDirs(); renderStats(); });
+  }
+  if (DESKTOP) {
+    $("#dl-dir-pick").addEventListener("click", () => pickDir($("#dl-dir-pick"), "pickDlDir", () => toast("↓ yeni indirmeler bu klasöre")));
+    $("#local-pick").addEventListener("click", () => {
+      if (settingsOpen && setPage !== "local") openSub("local");
+      else if (!settingsOpen) { openSettings(); openSub("local"); }
+      pickDir($("#local-pick"), "pickLocalDir", (d) => toast("◆ " + d.count + " yerel şarkı bulundu"));
+    });
+  }
 
   function renderUpdate() {
     const u = S.update;
@@ -1858,6 +2022,14 @@
     } else if (settingsOpen && acct.loggedIn) {
       renderAccount();
     }
+    if (DESKTOP && s.screv !== screv) {
+      screv = s.screv;
+      sc = J(FM.scAccount(), sc);
+      renderSc();
+      if (tab === "lib") renderLib();
+    } else if (DESKTOP && settingsOpen && sc.loggedIn) {
+      renderSc();
+    }
     renderConn();
     renderNow();
     renderMini();
@@ -1876,6 +2048,391 @@
     if (ticks % 20 === 0) loadHome(false);
     qsTick();
     ticks++;
+  }
+
+  // === MASAÜSTÜ ==========================================================================================
+  // Mod anahtarı (YT Music / SoundCloud), üst çubuk, sol menü, kart okları, akış, alt çalar çubuğu ve
+  // SoundCloud parça sayfası. Hepsi sadece masaüstünde (window.FM_DESKTOP) çalışır.
+
+  const fmtK = (n) => {
+    n = Number(n) || 0;
+    if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(".", ",") + " Mn";
+    if (n >= 1e4) return Math.round(n / 1e3) + " B";
+    if (n >= 1e3) return (n / 1e3).toFixed(1).replace(".", ",") + " B";
+    return String(n);
+  };
+  function ago(iso) {
+    const t = Date.parse(iso || "");
+    if (!t) return "";
+    const d = (Date.now() - t) / 1000;
+    if (d < 3600) return Math.max(1, Math.round(d / 60)) + " dk önce";
+    if (d < 86400) return Math.round(d / 3600) + " saat önce";
+    if (d < 86400 * 30) return Math.round(d / 86400) + " gün önce";
+    if (d < 86400 * 365) return Math.round(d / (86400 * 30)) + " ay önce";
+    return Math.round(d / (86400 * 365)) + " yıl önce";
+  }
+
+  function setMode(m) {
+    if (!DESKTOP || m === MODE) return;
+    MODE = m;
+    document.documentElement.dataset.mode = m;
+    FM.setPref("mode", m);
+    layoutChrome();
+    prefs.mode = m;
+    renderModeUi();
+    closePlayer(true); closeSettings(); closeSheetAll();
+    if (m === "yt" && tab === "feed") go("home");
+    // Aramayı yeni moda göre tekrarla.
+    sResults = []; sLastQ = ""; renderSearch();
+    if (tab === "search" && $("#s-q").value.trim()) doSearch();
+    loadHome(false);
+    if (tab === "home") renderHome();
+    if (tab === "lib") renderLib();
+    toast(m === "sc" ? "SoundCloud modu" : "YouTube Music modu");
+  }
+
+  function renderModeUi() {
+    if (!DESKTOP) return;
+    $$("#modesw [data-mode]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.mode === MODE)));
+    const sc_ = MODE === "sc";
+    $("#s-q").placeholder = sc_ ? "SoundCloud'da ara" : "Şarkı, albüm, sanatçı ara ya da link yapıştır";
+    const lbl = sc_ ? { songs: "PARÇA", playlists: "LİSTE", artists: "KİŞİ" } : { songs: "ŞARKI", videos: "VİDEO", albums: "ALBÜM", artists: "SANATÇI", playlists: "LİSTE" };
+    $$("#s-filter button").forEach((b) => { if (lbl[b.dataset.f]) b.textContent = lbl[b.dataset.f]; });
+    if (sc_ && (sFilter === "videos" || sFilter === "albums")) $$("#s-filter button")[0].click();
+    renderSideLists();
+  }
+
+  /** Sol menüdeki listeler (YT modu): kendi listelerin + YouTube'dan gelenler. */
+  function renderSideLists() {
+    if (!DESKTOP) return;
+    const el = $("#side-lists");
+    const pls = J(FM.playlists(), []).filter((p) => (MODE === "sc" ? p.sc : !p.sc));
+    const cur = sh && sh.kind === "pl" ? sh.id : null;
+    el.innerHTML = pls.map((p) =>
+      '<button type="button" class="side-pl' + (p.id === cur ? " is-on" : "") + '" data-pl="' + esc(p.id) + '"><b>' + esc(p.name) + "</b><small>" +
+      (p.yt ? (p.sc ? "SoundCloud" : "YouTube Music") : "Flux") + " · " + p.count + " şarkı</small></button>").join("") ||
+      '<p class="muted mono side-empty">henüz liste yok</p>';
+  }
+
+  /** Akış (SoundCloud): takip ettiklerinin paylaşımları. */
+  let feedItems = [];
+  let feedAt = 0;
+  function renderFeed(force) {
+    if (!DESKTOP) return;
+    const el = $("#feed");
+    if (!sc.loggedIn) {
+      el.innerHTML = '<div class="panel"><div class="panel-head"><h2>AKIŞ</h2></div><p class="mono muted">Akış için SoundCloud hesabınla giriş yap.</p>' +
+        '<button class="btn btn-solid" type="button" id="feed-login">GİRİŞ YAP</button></div>';
+      $("#feed-login").addEventListener("click", () => { openSettings(); openSub("acct"); });
+      return;
+    }
+    const draw = () => {
+      const cur = S.cur && S.cur.id;
+      el.innerHTML = feedItems.length ? feedItems.map((x, k) =>
+        '<div class="feed-it' + (x.id === cur ? " is-cur" : "") + '" data-f="' + k + '">' +
+        '<div class="feed-by mono"><b>' + esc(x.by || x.artist) + "</b> " + (x.repost ? "repostladı" : "parça paylaştı") + "</div>" +
+        '<div class="feed-row">' + itemArt(Object.assign({}, x, { known: false })) +
+        '<div class="feed-t"><button type="button" class="feed-play" data-play="' + k + '">' + (x.id === cur && S.playing ? "❚❚" : "▶") + "</button>" +
+        '<div><div class="feed-ar">' + esc(x.artist) + '</div><div class="feed-nm">' + esc(x.title) + "</div>" +
+        '<div class="feed-meta mono">' + (x.genre ? "#" + esc(x.genre) + " · " : "") + "▶ " + fmtK(x.plays) + " · ♥ " + fmtK(x.likes) + " · " + fmt(x.dur) + "</div></div></div>" +
+        '<button type="button" class="feed-more" data-menu="' + k + '">⋯</button></div></div>').join("")
+        : '<div class="empty-box">akış boş</div>';
+    };
+    if (!force && feedItems.length && Date.now() - feedAt < 5 * 60e3) { draw(); return; }
+    spinner($("#feed-spin"), true);
+    call("scFeed").then((d) => { feedItems = d || []; feedAt = Date.now(); draw(); })
+      .catch((e) => { el.innerHTML = '<div class="empty-box">akış alınamadı: ' + esc(e.message) + "</div>"; })
+      .finally(() => spinner($("#feed-spin"), false));
+  }
+
+  // --- alt çalar çubuğu ---
+  let volDrag = false, pbSeekDrag = false;
+  function renderBar(c, playing) {
+    $("#pb-play").textContent = playing ? "❚❚" : "▶";
+    $("#pb-time").textContent = fmt((S.pos || 0) / 1000) + " / " + fmt((S.dur || 0) / 1000);
+    if (!pbSeekDrag) $("#pb-seek").value = S.dur ? Math.round((S.pos / S.dur) * 1000) : 0;
+    $("#pb-seek").style.setProperty("--p", ($("#pb-seek").value / 10) + "%");
+    const known = lib.find((x) => x.id === c.id);
+    const liked = c.sc ? !!(scPage.data && scPage.data.id === c.id ? scPage.data.liked : known && known.liked) : !!(known && known.liked);
+    $("#pb-like").textContent = liked ? "♥" : "♡";
+    $("#pb-like").classList.toggle("is-on", liked);
+    $("#pb-rep").setAttribute("aria-pressed", String(!!S.repeat));
+    $("#pb-rep").textContent = S.repeat === 1 ? "↻¹" : "↻";
+    if (!volDrag && typeof S.volume === "number") $("#pb-vol").value = S.volume;
+    $("#pb-vol").style.setProperty("--p", (($("#pb-vol").value / 130) * 100).toFixed(1) + "%");
+    $("#pb-mute").textContent = (S.volume || 0) === 0 ? "🔇" : "🔈";
+    if (playerOpen && MODE === "sc") scTick();
+  }
+
+  function toggleLike(c) {
+    if (!c) return;
+    if (c.sc && sc.loggedIn) {
+      const want = !(scPage.data && scPage.data.id === c.id ? scPage.data.liked : (lib.find((x) => x.id === c.id) || {}).liked);
+      call("scLike", c.id, want).then(() => {
+        if (scPage.data && scPage.data.id === c.id) { scPage.data.liked = want; scPage.data.likes += want ? 1 : -1; renderScPage(); }
+        toast(want ? "♥ SoundCloud'da beğenildi" : "beğeni kaldırıldı");
+      }).catch((e) => toast(e.message, true));
+      return;
+    }
+    const known = lib.find((x) => x.id === c.id);
+    FM.like(c.id, !(known && known.liked));
+    setTimeout(poll, 100);
+  }
+
+  // --- SoundCloud parça sayfası ---
+  const scPage = { id: null, data: null, wave: null, comments: [], busy: false };
+  function scActive() { return DESKTOP && MODE === "sc" && S.cur && S.cur.sc; }
+
+  function loadScPage(id) {
+    if (scPage.id === id) return;
+    scPage.id = id; scPage.data = null; scPage.wave = null; scPage.comments = [];
+    renderScPage();
+    spinner($("#sc-cspin"), true);
+    call("scTrack", id).then((d) => {
+      if (scPage.id !== id) return;
+      scPage.data = d; renderScPage();
+      if (d.waveform) call("scWave", d.waveform).then((w) => { if (scPage.id === id) { scPage.wave = w; drawWave(); } }).catch(() => {});
+      return call("scComments", id).then((c) => { if (scPage.id === id) { scPage.comments = c || []; renderComments(); } });
+    }).catch((e) => toast("parça bilgisi alınamadı: " + e.message, true)).finally(() => spinner($("#sc-cspin"), false));
+  }
+
+  function renderScPage() {
+    const on = scActive();
+    $("#player").classList.toggle("is-sc", !!on);
+    ["#sc-hero", "#sc-comments", "#sc-side"].forEach((q) => { $(q).hidden = !on; });
+    if (!on) return;
+    const c = S.cur, d = scPage.data;
+    $("#sc-title").textContent = (d && d.title) || c.title;
+    $("#sc-artist").textContent = (d && d.user.name) || c.artist || "—";
+    $("#sc-sub").textContent = d ? [d.genre && "#" + d.genre, ago(d.created)].filter(Boolean).map((x) => " · " + x).join("") : "";
+    const art = (d && d.thumb) || c.thumb || "";
+    const a = $("#sc-art");
+    if (a.dataset.src !== art) { a.dataset.src = art; a.innerHTML = art ? '<img src="' + esc(art) + '" alt="" onerror="this.remove()">' : ""; }
+    $("#sc-likes").textContent = d ? fmtK(d.likes) : "—";
+    $("#sc-like").classList.toggle("is-on", !!(d && d.liked));
+    $("#sc-like").firstChild.textContent = d && d.liked ? "♥ " : "♡ ";
+    const me = $("#sc-me");
+    const mp = (d && d.me && d.me.photo) || sc.photo || "";
+    if (me.dataset.src !== mp) { me.dataset.src = mp; me.innerHTML = mp ? '<img src="' + esc(mp) + '" alt="">' : ""; }
+    $("#sc-cform").hidden = !(d && d.loggedIn && d.commentable);
+    if (d) {
+      $("#sc-uname").textContent = d.user.name;
+      $("#sc-usub").textContent = fmtK(d.user.followers) + " takipçi · " + fmtK(d.user.tracks) + " parça" + (d.user.city ? " · " + d.user.city : "");
+      const av = $("#sc-uav");
+      if (av.dataset.src !== d.user.avatar) { av.dataset.src = d.user.avatar; av.innerHTML = d.user.avatar ? '<img src="' + esc(d.user.avatar) + '" alt="">' : ""; }
+      $("#sc-plays").textContent = fmtK(d.plays);
+      $("#sc-likes2").textContent = fmtK(d.likes);
+      $("#sc-reposts").textContent = fmtK(d.reposts);
+      $("#sc-desc").hidden = !d.desc;
+      $("#sc-desc").textContent = d.desc || "";
+    }
+    renderComments();
+    drawWave();
+    scTick();
+  }
+
+  function renderComments() {
+    const list = scPage.comments || [];
+    const d = scPage.data;
+    $("#sc-ccount").textContent = (d ? fmtK(Math.max(d.comments, list.length)) : list.length) + " YORUM";
+    $("#sc-clist").innerHTML = list.length ? list.map((c, i) =>
+      '<div class="sc-c"><span class="art sc-cav">' + (c.avatar ? '<img loading="lazy" src="' + esc(c.avatar) + '" alt="">' : "") + "</span>" +
+      '<div class="sc-cbody"><div class="sc-cmeta"><b>' + esc(c.user) + "</b>" +
+      (c.at >= 0 ? ' · <button type="button" class="sc-at mono" data-at="' + c.at + '">' + fmt(c.at / 1000) + "</button>" : "") +
+      ' · <span class="muted">' + esc(ago(c.created)) + "</span></div>" +
+      '<div class="sc-ctext">' + esc(c.body) + "</div></div></div>").join("")
+      : '<p class="muted mono" style="font-size:.8rem">henüz yorum yok</p>';
+    // Dalga formunun altındaki yorum avatarları (zamanına göre).
+    const dur = (d && d.dur) || S.dur || 1;
+    const marks = list.filter((c) => c.at >= 0).slice(0, 120);
+    $("#sc-cmarks").innerHTML = marks.map((c) =>
+      '<span class="sc-cm" style="left:' + Math.min(99.5, (c.at / dur) * 100).toFixed(2) + '%" data-at="' + c.at + '" title="' + esc(c.user + ": " + c.body) + '">' +
+      (c.avatar ? '<img loading="lazy" src="' + esc(c.avatar) + '" alt="">' : "") + "</span>").join("");
+  }
+
+  function drawWave() {
+    const cv = $("#sc-canvas");
+    if (!cv || $("#sc-hero").hidden) return;
+    const w = cv.clientWidth, h = cv.clientHeight;
+    if (!w || !h) return;
+    const dpr = window.devicePixelRatio || 1;
+    if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    const g = cv.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    const bars = scPage.wave || [];
+    const n = bars.length || 120;
+    const bw = w / n;
+    const frac = S.dur ? S.pos / S.dur : 0;
+    const base = h * 0.68;
+    const cs = getComputedStyle(document.documentElement);
+    const played = cs.getPropertyValue("--text").trim() || "#fff";
+    const rest = cs.getPropertyValue("--text-3").trim() || "#888";
+    for (let i = 0; i < n; i++) {
+      const v = bars.length ? Math.max(0.04, bars[i]) : 0.06;
+      const x = i * bw;
+      g.fillStyle = i / n < frac ? played : rest;
+      const up = v * base;
+      g.fillRect(x, base - up, Math.max(1, bw - 1), up);
+      g.globalAlpha = 0.35;
+      g.fillRect(x, base + 1, Math.max(1, bw - 1), v * (h - base - 1));
+      g.globalAlpha = 1;
+    }
+  }
+
+  let bubbleAt = -1;
+  function scTick() {
+    if (!scActive()) { if (playerOpen) renderScPage(); return; }
+    if (S.cur.id !== scPage.id) { loadScPage(S.cur.id); return; }
+    $("#sc-pos").textContent = fmt((S.pos || 0) / 1000);
+    $("#sc-dur").textContent = fmt((S.dur || (scPage.data && scPage.data.dur) || 0) / 1000);
+    $("#sc-play").textContent = S.want && S.state !== 4 ? "❚❚" : "▶";
+    const inp = $("#sc-cin");
+    if (document.activeElement !== inp) inp.placeholder = fmt((S.pos || 0) / 1000) + "'da yorum yap";
+    drawWave();
+    // Çalan saniyeye denk gelen yorum: dalganın üstünde kısa bir balon.
+    const pos = S.pos || 0;
+    const hit = (scPage.comments || []).find((c) => c.at >= 0 && c.at <= pos && pos - c.at < 2500);
+    const bub = $("#sc-bubble");
+    if (hit && hit.at !== bubbleAt) {
+      bubbleAt = hit.at;
+      bub.innerHTML = "<b>" + esc(hit.user) + "</b> " + esc(hit.body);
+      bub.style.left = Math.min(80, (hit.at / (S.dur || 1)) * 100) + "%";
+      bub.hidden = false;
+      clearTimeout(scTick.t);
+      scTick.t = setTimeout(() => { bub.hidden = true; }, 3500);
+    }
+  }
+
+  if (DESKTOP) {
+    // Mod anahtarı
+    $("#modesw").addEventListener("click", (e) => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
+    // Arama kutusu üst çubukta (geniş ekranda ortada).
+    $(".topbar").insertBefore($("#s-form"), $("#gear"));
+    $("#s-q").addEventListener("focus", () => { if (tab !== "search" && $("#s-q").value.trim()) go("search"); });
+    // Üst çubuktan arama yapınca açık sayfayı kapatıp sonuçları göster.
+    $("#s-form").addEventListener("submit", () => { closePlayer(true); closeSettings(); if (tab !== "search") go("search"); });
+    // Geri / ileri
+    $("#nav-back").addEventListener("click", () => {
+      if ($$(".scrim").length) { closeMenu(); return; }
+      if (playerOpen) { closePlayer(); return; }
+      if (settingsOpen) { $("#settings-close").click(); return; }
+      if (!$("#sheet").hidden) { closeSheet(); renderSideLists(); return; }
+      if (tab !== "home") go("home");
+    });
+    $("#nav-fwd").addEventListener("click", () => { if (fwdStack.length) { openSheet(fwdStack.pop(), true); renderSideLists(); } });
+    // Fare geri/ileri tuşları
+    window.addEventListener("mouseup", (e) => { if (e.button === 3) $("#nav-back").click(); if (e.button === 4) $("#nav-fwd").click(); });
+    // Sol menü
+    $("#side-new").addEventListener("click", () => ask("YENİ LİSTE", "", (name) => { FM.createPlaylist(name, "[]"); toast("≡ oluşturuldu: " + name); renderSideLists(); }));
+    $("#side-lists").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-pl]");
+      if (!b) return;
+      closePlayer(true); closeSettings();
+      openPlaylist(b.dataset.pl);
+      renderSideLists();
+    });
+    // Ana sayfa: ‹ › kaydır, "Diğer" hepsini aç / kapat
+    $("#home").addEventListener("click", (e) => {
+      const ar = e.target.closest(".hs-arrow");
+      const mo = e.target.closest(".hs-more");
+      if (!ar && !mo) return;
+      e.stopPropagation();
+      const sec = e.target.closest(".hs");
+      const hs = $(".hscroll", sec);
+      if (mo) { sec.classList.toggle("is-all"); mo.textContent = sec.classList.contains("is-all") ? "Daralt" : "Diğer"; return; }
+      hs.scrollBy({ left: Number(ar.dataset.dir) * hs.clientWidth * 0.9, behavior: "smooth" });
+    }, true);
+    // Akış
+    $("#feed-refresh").addEventListener("click", () => renderFeed(true));
+    $("#feed").addEventListener("click", (e) => {
+      const p = e.target.closest("[data-play]"), m = e.target.closest("[data-menu]");
+      if (p) {
+        const x = feedItems[Number(p.dataset.play)];
+        if (S.cur && S.cur.id === x.id) FM.toggle(); else enqueue([x], "now");
+        setTimeout(() => { poll(); renderFeed(); }, 150);
+      } else if (m) openSongMenu(feedItems[Number(m.dataset.menu)], { kind: "search" });
+    });
+    // Alt çalar çubuğu
+    $("#pb-prev").addEventListener("click", () => { FM.prev(); setTimeout(poll, 100); });
+    $("#pb-play").addEventListener("click", () => { FM.toggle(); setTimeout(poll, 100); });
+    $("#pb-next").addEventListener("click", () => { FM.next(); setTimeout(poll, 100); });
+    $("#pb-rep").addEventListener("click", () => { FM.repeat(); setTimeout(poll, 100); });
+    $("#pb-shuf").addEventListener("click", () => { FM.shuffleUpcoming(); toast("⤮ sıradakiler karıştırıldı"); setTimeout(poll, 100); });
+    $("#pb-open").addEventListener("click", () => { if (playerOpen) closePlayer(); else openPlayer(); });
+    $("#pb-like").addEventListener("click", () => toggleLike(S.cur));
+    $("#pb-more").addEventListener("click", () => { if (S.cur) openSongMenu(S.cur, { kind: "now" }); });
+    const seekBar = $("#pb-seek");
+    seekBar.addEventListener("input", () => { pbSeekDrag = true; $("#pb-time").textContent = fmt((seekBar.value / 1000) * (S.dur || 0) / 1000) + " / " + fmt((S.dur || 0) / 1000); });
+    seekBar.addEventListener("change", () => { FM.seek(Math.round((seekBar.value / 1000) * (S.dur || 0))); pbSeekDrag = false; setTimeout(poll, 100); });
+    const vol = $("#pb-vol");
+    let volT = 0;
+    vol.addEventListener("input", () => {
+      volDrag = true;
+      clearTimeout(volT);
+      volT = setTimeout(() => { FM.setVolume(Number(vol.value)); volDrag = false; }, 60);
+    });
+    let lastVol = 100;
+    $("#pb-mute").addEventListener("click", () => {
+      const v = Number(vol.value);
+      if (v > 0) { lastVol = v; FM.setVolume(0); vol.value = 0; } else { FM.setVolume(lastVol || 100); vol.value = lastVol || 100; }
+      setTimeout(poll, 100);
+    });
+    // Klavye: boşluk çal/duraklat, ←/→ 5 sn (yazı alanında değilken)
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !e.target.closest("input, textarea")) { window.onBack(); return; }
+      if (e.target.closest("input, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.code === "Space") { e.preventDefault(); FM.toggle(); setTimeout(poll, 100); }
+      else if (e.code === "ArrowRight" && S.dur) FM.seek(Math.min(S.dur, (S.pos || 0) + 5000));
+      else if (e.code === "ArrowLeft" && S.dur) FM.seek(Math.max(0, (S.pos || 0) - 5000));
+    });
+
+    // SoundCloud parça sayfası
+    $("#sc-play").addEventListener("click", () => { FM.toggle(); setTimeout(poll, 100); });
+    $("#sc-like").addEventListener("click", () => {
+      if (!sc.loggedIn) { toast("beğenmek için SoundCloud'a giriş yap"); return; }
+      toggleLike(S.cur);
+    });
+    $("#sc-artist").addEventListener("click", () => {
+      const d = scPage.data;
+      if (!d || !d.user.id) return;
+      closePlayer(true);
+      openArtist("sc:" + d.user.id, d.user.name, d.user.avatar);
+    });
+    $("#sc-copy").addEventListener("click", () => {
+      const u = scPage.data && scPage.data.url;
+      if (!u) return;
+      (navigator.clipboard ? navigator.clipboard.writeText(u) : Promise.reject(new Error("pano yok")))
+        .then(() => toast("⧉ bağlantı kopyalandı")).catch(() => toast(u));
+    });
+    $("#sc-add").addEventListener("click", () => { if (S.cur) openSongMenu(S.cur, { kind: "now" }); });
+    $("#sc-more").addEventListener("click", () => { if (S.cur) openSongMenu(S.cur, { kind: "now" }); });
+    const seekWave = (e) => {
+      const r = $("#sc-canvas").getBoundingClientRect();
+      const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+      if (S.dur) { FM.seek(Math.round(f * S.dur)); setTimeout(poll, 100); }
+    };
+    $("#sc-canvas").addEventListener("click", seekWave);
+    $("#sc-cmarks").addEventListener("click", (e) => { const m = e.target.closest("[data-at]"); if (m) { FM.seek(Number(m.dataset.at)); setTimeout(poll, 100); } });
+    $("#sc-clist").addEventListener("click", (e) => { const m = e.target.closest("[data-at]"); if (m) { FM.seek(Number(m.dataset.at)); setTimeout(poll, 100); } });
+    $("#sc-cform").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = $("#sc-cin");
+      const text = inp.value.trim();
+      if (!text || !S.cur) return;
+      const at = S.pos || 0;
+      inp.disabled = true;
+      call("scComment", S.cur.id, text, at).then(() => {
+        scPage.comments.unshift({ id: 0, body: text, at, created: new Date().toISOString(), user: sc.name || "sen", avatar: sc.photo || "" });
+        if (scPage.data) scPage.data.comments++;
+        renderComments();
+        inp.value = "";
+        toast("✓ yorum gönderildi");
+      }).catch((err) => toast("yorum gönderilemedi: " + err.message, true)).finally(() => { inp.disabled = false; });
+    });
+    window.addEventListener("resize", () => { if (playerOpen) drawWave(); });
+
+    renderModeUi();
   }
 
   renderPrefs();

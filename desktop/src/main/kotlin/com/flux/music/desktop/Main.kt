@@ -5,6 +5,7 @@ import com.flux.music.Library
 import com.flux.music.Logbook
 import com.flux.music.Platform
 import com.flux.music.Prefs
+import com.flux.music.Sc
 import com.flux.music.Yt
 import com.flux.music.YtAccount
 import java.io.File
@@ -25,8 +26,10 @@ fun main(args: Array<String>) {
     Prefs.init()
     Library.init(Platform.dataDir)
     YtAccount.init()
+    Sc.init()
     Yt.init()
     Platform.onDownloadsActive = {} // masaüstünde arka plan servisi gerekmez
+    Platform.downloadHls = Desktop::ffmpegHls
 
     val web = File(arg("--web") ?: "app/src/main/assets/web")
     require(File(web, "index.html").isFile) { "arayüz bulunamadı: ${web.absolutePath}" }

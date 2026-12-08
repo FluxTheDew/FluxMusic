@@ -12,6 +12,7 @@ dependencies {
     implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.json:json:20240303") // Android'de yerleşik, masaüstünde değil
+    implementation("org.xerial:sqlite-jdbc:3.46.1.3") // varsayılan tarayıcının (Firefox/Zen) çerez dosyası
     testImplementation(kotlin("test"))
 }
 

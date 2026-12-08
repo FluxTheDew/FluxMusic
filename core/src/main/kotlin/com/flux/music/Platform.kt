@@ -24,6 +24,8 @@ object Platform {
     var onLogout: () -> Unit = {}
     /** İndirme başladı (Android: ön plan servisi). */
     var onDownloadsActive: () -> Unit = {}
+    /** HLS akışını dosyaya indir (masaüstü: ffmpeg). Yoksa HLS-only parçalar indirilemez. */
+    var downloadHls: ((url: String, out: java.io.File) -> Unit)? = null
 }
 
 /** JSON dosyasında tutulan anahtar-değer kaydı. */

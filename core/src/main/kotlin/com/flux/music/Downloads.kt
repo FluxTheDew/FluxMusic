@@ -34,7 +34,7 @@ object Downloads {
         var n = 0
         for (id in ids) {
             val s = Library.get(id) ?: continue
-            if (!s.isYt || s.offline) continue
+            if (!s.isRemote || s.offline) continue
             val old = jobs[id]
             if (old != null && (old.state == "wait" || old.state == "run")) continue
             val job = Job(id, s.title)
@@ -93,22 +93,38 @@ object Downloads {
         try {
             val s = Library.get(job.id) ?: throw IOException("şarkı yok")
             if (Prefs.get("dlWifiOnly") == "true" && !Net.unmetered()) throw IOException("Wi-Fi bekleniyor")
-            val pick = try {
-                Yt.audio(s.videoId)
-            } catch (e: Exception) {
-                Yt.forget(s.videoId)
-                Yt.audio(s.videoId)
+            val base = fileBase(s)
+            val dest: File
+            if (s.isSc) {
+                val st = Sc.stream(s.scId)
+                dest = File(Library.musicDir, "$base.${st.suffix}")
+                val part = File(Library.musicDir, "$base.${st.suffix}.part")
+                if (st.hls) {
+                    val hls = Platform.downloadHls ?: throw IOException("bu parça sadece HLS akışı veriyor (ffmpeg gerekli)")
+                    part.delete()
+                    hls(st.url, part)
+                } else fetch(st.url, part, job)
+                dest.delete()
+                if (!part.renameTo(dest)) throw IOException("dosya taşınamadı")
+                Logbook.add("DL", "${s.title} ▸ indirildi (${dest.length() / 1024} KB, SoundCloud)")
+            } else {
+                val pick = try {
+                    Yt.audio(s.videoId)
+                } catch (e: Exception) {
+                    Yt.forget(s.videoId)
+                    Yt.audio(s.videoId)
+                }
+                dest = File(Library.musicDir, "$base.${pick.suffix}")
+                val part = File(Library.musicDir, "$base.${pick.suffix}.part")
+                fetch(pick.url, part, job)
+                dest.delete()
+                if (!part.renameTo(dest)) throw IOException("dosya taşınamadı")
+                Logbook.add("DL", "${s.title} ▸ indirildi (${dest.length() / 1024} KB, ${pick.bitrate / 1000} kbps)")
             }
-            val dest = File(Library.musicDir, "${s.videoId}.${pick.suffix}")
-            val part = File(Library.musicDir, "${s.videoId}.${pick.suffix}.part")
-            fetch(pick.url, part, job)
-            dest.delete()
-            if (!part.renameTo(dest)) throw IOException("dosya taşınamadı")
             saveArt(s)
             Library.setFile(s.id, dest.absolutePath)
             job.progress = 1.0
             job.state = "done"
-            Logbook.add("DL", "${s.title} ▸ indirildi (${dest.length() / 1024} KB, ${pick.bitrate / 1000} kbps)")
         } catch (e: InterruptedException) {
             job.state = "error"; job.error = "iptal"
         } catch (e: Exception) {
@@ -161,10 +177,33 @@ object Downloads {
         }
     }
 
+    /**
+     * Dosya adı: "Sanatçı - Başlık [kimlik]" (klasörde okunur olsun; kimlik aynı adlı
+     * şarkılar çakışmasın diye). Dosya sistemlerinin sevmediği karakterler atılır.
+     */
+    private fun fileBase(s: Song): String {
+        val clean = { t: String -> t.replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1f]"), " ").replace(Regex("\\s+"), " ").trim().trimEnd('.') }
+        val name = listOf(clean(s.artist), clean(s.title)).filter { it.isNotEmpty() }.joinToString(" - ").take(150)
+        val key = if (s.isSc) "sc" + s.scId else s.videoId
+        return if (name.isEmpty()) key else "$name [$key]"
+    }
+
     /** Kapağı indirilen şarkının yanına kaydet (zaten varsa dokunma). */
     fun saveArt(s: Song) {
         val f = Library.artFile(s.id)
         if (f.exists() && f.length() > 0) return
+        if (!s.isYt) {
+            if (s.thumb.isEmpty()) return
+            runCatching {
+                Net.client.newCall(okhttp3.Request.Builder().url(s.thumb).header("User-Agent", Net.UA).build()).execute().use { r ->
+                    val bytes = r.body?.bytes()
+                    if (r.isSuccessful && bytes != null && bytes.isNotEmpty()) {
+                        val tmp = File(f.parentFile, f.name + ".tmp"); tmp.writeBytes(bytes); tmp.renameTo(f)
+                    }
+                }
+            }
+            return
+        }
         // Kare albüm kapağı; yoksa büyük 16:9 (hq720), o da yoksa mqdefault.
         val urls = (if (Yt.isSquare(s.thumb)) listOf(s.thumb) else emptyList()) +
             listOf("https://i.ytimg.com/vi/${s.videoId}/hq720.jpg", Yt.fixThumb(s.thumb), Yt.videoThumb(s.videoId))

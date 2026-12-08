@@ -13,6 +13,10 @@ object Prefs {
         "skipOffline" to "true",  // internet yokken indirilmemişleri atla
         "dlWifiOnly" to "false",  // elle indirmeleri de sadece Wi-Fi'de yap
         "radio" to "false",       // sıra bitmeden benzer şarkılar ekle
+        "dlDir" to "",            // masaüstü: indirme klasörü (boşsa uygulama verisi/music)
+        "localDir" to "",         // masaüstü: yerel müzik klasörü (boşsa ~/Music)
+        "volume" to "100",        // masaüstü: ses düzeyi (mpv, 0–130)
+        "mode" to "yt",           // masaüstü: arayüz modu yt | sc
     )
 
     fun init() {

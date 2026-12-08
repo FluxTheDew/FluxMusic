@@ -8,6 +8,7 @@ import com.flux.music.Prefs
 import com.flux.music.QueueHost
 import com.flux.music.Song
 import com.flux.music.Suggestions
+import com.flux.music.Sc
 import com.flux.music.Yt
 import org.json.JSONArray
 import org.json.JSONObject
@@ -102,6 +103,7 @@ class MpvPlayer(private val sock: File) : QueueHost {
         send("observe_property", 1, "pause")
         send("observe_property", 2, "time-pos")
         send("observe_property", 3, "duration")
+        send("set_property", "volume", volume)
         post { restore(); buildSnapshot() }
         exec.scheduleWithFixedDelay({ post { buildSnapshot() } }, 250, 250, TimeUnit.MILLISECONDS)
         exec.scheduleWithFixedDelay({
@@ -183,9 +185,9 @@ class MpvPlayer(private val sock: File) : QueueHost {
     private fun resolve(id: String): String {
         val s = Library.get(id) ?: throw IOException("şarkı kitaplıkta yok")
         s.file?.let { f -> if (File(f).exists()) return f }
-        if (!s.isYt) throw IOException("dosya bulunamadı")
+        if (!s.isRemote) throw IOException("dosya bulunamadı")
         if (!Net.online()) throw IOException("çevrimdışı ve indirilmemiş")
-        return Yt.audio(s.videoId).url
+        return if (s.isSc) Sc.stream(s.scId).url else Yt.audio(s.videoId).url
     }
 
     private fun onLoaded() {
@@ -218,8 +220,9 @@ class MpvPlayer(private val sock: File) : QueueHost {
         Logbook.add("ERR", "${s?.title ?: id}: $msg")
         if (!want) { state = 1; return }
         // Süresi dolmuş YouTube adresi olabilir: bir kez taze adresle dene.
-        if (s?.isYt == true && !s.offline && Net.online() && retried.add(id)) {
-            Yt.forget(s.videoId); load(index, posMs); return
+        if (s?.isRemote == true && !s.offline && Net.online() && retried.add(id)) {
+            if (s.isYt) Yt.forget(s.videoId)
+            load(index, posMs); return
         }
         errorsInRow++
         if (errorsInRow < items.size && hasNext() && Prefs.skipOffline) load(index + 1)
@@ -256,6 +259,14 @@ class MpvPlayer(private val sock: File) : QueueHost {
     }
 
     fun jump(i: Int) { if (i in items.indices) { want = true; load(i) } }
+
+    var volume = Prefs.get("volume").toIntOrNull() ?: 100
+        private set
+
+    fun setVolume(v: Int) {
+        volume = v
+        send("set_property", "volume", v)
+    }
 
     fun cycleRepeat() {
         repeat = when (repeat) { 0 -> 2; 2 -> 1; else -> 0 }
@@ -354,6 +365,7 @@ class MpvPlayer(private val sock: File) : QueueHost {
             .put("pos", posMs.coerceAtLeast(0))
             .put("dur", durMs)
             .put("repeat", repeat)
+            .put("volume", volume)
             .put("cur", id?.let { Library.get(it)?.uiJson() } ?: JSONObject.NULL)
         return snapshot
     }
@@ -364,6 +376,7 @@ class MpvPlayer(private val sock: File) : QueueHost {
             .put("index", index)
             .put("pos", posMs.coerceAtLeast(0))
             .put("repeat", repeat)
+            .put("volume", volume)
         runCatching {
             val tmp = File(queueFile.parentFile, "queue.json.tmp")
             tmp.writeText(o.toString())
