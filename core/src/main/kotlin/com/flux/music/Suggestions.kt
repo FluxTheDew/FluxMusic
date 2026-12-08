@@ -1,0 +1,206 @@
+package com.flux.music
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Öneri motorunun oynatıcıdan istedikleri (Android: ExoPlayer, masaüstü: mpv). */
+interface QueueHost {
+    fun ids(): List<String>
+    fun currentId(): String?
+    fun hasNext(): Boolean
+    fun repeatOff(): Boolean
+    fun ended(): Boolean
+    /** Şarkıyı sıranın sonuna ekle; startNow ise ona geçip çal. */
+    fun append(song: Song, startNow: Boolean)
+    /** Oynatıcının iş parçacığında çalıştır. */
+    fun post(block: () -> Unit)
+}
+
+/**
+ * Tek öneri listesi: ekrandaki ÖNERİLEN ile sıraya girenler aynı. Sıranın ilk YouTube
+ * şarkısına göre oluşur; yeni şarkı başlatınca ya da ↻ ile yenilenir, kendi eklediğin
+ * şarkılar tazeler, öneriden eklenenler tazelemez. Tür/dil düğmeleri YT Music'ten.
+ * Bütün çağrılar oynatıcının iş parçacığından yapılmalı.
+ */
+class Suggestions(private val host: QueueHost) {
+    /** Arayüzün okuduğu öneri listesi (JSON), düğmeler ve sürüm. */
+    @Volatile var json = "[]"
+    @Volatile var chipsJson = "{\"chips\":[],\"sel\":-1}"
+    @Volatile var rev = 0L
+
+    private val pending = ArrayList<Song>()
+    private var anchor: String? = null
+    private var lastIds: List<String> = emptyList()
+    private val fromSuggest = HashSet<String>()
+    private val shown = HashSet<String>()
+    private var chips = JSONArray()
+    private var chipSel = -1
+    @Volatile private var busy = false
+    @Volatile private var wantSkip = false
+
+    private fun on() = Prefs.get("radio") == "true"
+    private fun radioOn() = on() && host.repeatOff()
+
+    private fun publish() {
+        val arr = JSONArray()
+        pending.forEach { arr.put(it.uiJson().put("kind", "song")) }
+        json = arr.toString()
+        chipsJson = JSONObject().put("chips", chips).put("sel", chipSel).toString()
+        rev++
+    }
+
+    /** Sıra değişti, şarkı geçti, sıra bitti ya da tekrar değişti. */
+    fun onQueueChanged() {
+        if (!on()) return
+        val ids = host.ids()
+        val prev = lastIds.toSet()
+        lastIds = ids
+        val first = ids.firstOrNull { it.startsWith("yt:") }
+        if (first != anchor) {
+            anchor = first
+            pending.clear(); shown.clear(); fromSuggest.clear()
+            chips = JSONArray(); chipSel = -1
+            publish()
+            if (first != null) fetch(listOf(first), replace = true)
+            return
+        }
+        val pendingIds = pending.map { it.id }.toSet()
+        val added = ids.filter { it !in prev }
+        added.filter { it in pendingIds }.forEach { fromSuggest.add(it) }
+        val userAdded = added.filter { it.startsWith("yt:") && it !in pendingIds && it !in fromSuggest }
+        val have = ids.toSet()
+        if (pending.removeAll { it.id in have }) publish()
+        if (userAdded.isNotEmpty() && prev.isNotEmpty()) {
+            val cur = host.currentId()?.takeIf { it.startsWith("yt:") }
+            fetch((userAdded.takeLast(2) + listOfNotNull(cur)).distinct(), replace = true)
+            return
+        }
+        if (!radioOn() || ids.isEmpty() || host.hasNext()) return
+        if (host.ended()) {
+            if (pending.isNotEmpty()) appendOne(true) else fetch(seeds(), replace = false)
+        }
+    }
+
+    /** Çalarken saniyede bir: son şarkının bitmesine 8 sn kala sıradaki öneriyi koy. */
+    fun nearEnd(playing: Boolean, durMs: Long, posMs: Long) {
+        if (!playing || !radioOn() || host.hasNext() || durMs <= 0) return
+        if (durMs - posMs > 8000) return
+        if (pending.isNotEmpty()) appendOne(false) else fetch(seeds(), replace = false)
+    }
+
+    private fun seeds(): List<String> {
+        val yt = host.ids().filter { it.startsWith("yt:") }
+        val cur = host.currentId()?.takeIf { it.startsWith("yt:") }
+        return (listOfNotNull(cur) + yt.shuffled()).distinct().take(3)
+    }
+
+    fun canSkip() = radioOn() && !host.hasNext() && host.ids().isNotEmpty()
+
+    /** Son şarkıdayken ⏭: önerilerden sıradakini çal. */
+    fun skip() {
+        if (pending.isNotEmpty()) { appendOne(true); return }
+        wantSkip = true
+        fetch(seeds(), replace = false)
+    }
+
+    /** ↻: farklı tohumlarla yeni öneriler (gösterilmişleri atlayarak). */
+    fun refresh() {
+        if (anchor == null) anchor = host.ids().firstOrNull { it.startsWith("yt:") }
+        pending.forEach { shown.add(it.id) }
+        pending.clear()
+        publish()
+        fetch(seeds(), replace = true)
+    }
+
+    /** Tür / dil düğmesi (-1: hepsi). */
+    fun setChip(i: Int) {
+        chipSel = if (i in 0 until chips.length()) i else -1
+        pending.clear()
+        publish()
+        fetch(seeds(), replace = true)
+    }
+
+    private fun fetch(seedIds: List<String>, replace: Boolean) {
+        if (busy || !Net.online() || seedIds.isEmpty()) return
+        busy = true
+        val exclude = host.ids().toSet() + pending.map { it.id } + shown
+        val forAnchor = anchor
+        val chip = if (chipSel >= 0) chips.optJSONObject(chipSel) else null
+        Thread {
+            try {
+                var newChips: JSONArray? = null
+                val lists = if (chip != null) {
+                    listOf(YtAccount.radioPanel(seedIds.first().removePrefix("yt:"), chip).optJSONArray("songs") ?: JSONArray())
+                } else seedIds.mapIndexedNotNull { i, sid ->
+                    runCatching {
+                        val r = YtAccount.radioPanel(sid.removePrefix("yt:"))
+                        if (i == 0) newChips = r.optJSONArray("chips")
+                        r.optJSONArray("songs") ?: JSONArray()
+                    }.getOrNull()
+                }
+                // Tohumların radyolarını sırayla karıştır: biri baskın olmasın.
+                val merged = ArrayList<Song>()
+                val seen = HashSet<String>()
+                val max = lists.maxOfOrNull { it.length() } ?: 0
+                for (k in 0 until max) for (l in lists) {
+                    val o = l.optJSONObject(k) ?: continue
+                    val id = o.optString("id")
+                    if (!id.startsWith("yt:") || id in exclude || id in seedIds || !seen.add(id)) continue
+                    merged.add(toSong(o))
+                }
+                host.post {
+                    if (anchor != forAnchor) return@post // bu arada yeni şarkı başlatıldı
+                    newChips?.let { c -> if (c.length() > 0 && chipSel < 0) chips = c }
+                    if (replace) pending.clear()
+                    val ids = host.ids()
+                    val have = ids.toSet()
+                    val keys = HashSet<String>()
+                    ids.forEach { id -> Library.get(id)?.let { keys.add(songKey(it.title, it.artist)) } }
+                    pending.forEach { keys.add(songKey(it.title, it.artist)) }
+                    for (sg in merged) {
+                        if (pending.size >= 30) break
+                        if (sg.id in have || pending.any { p -> p.id == sg.id }) continue
+                        if (!keys.add(songKey(sg.title, sg.artist))) continue
+                        pending.add(sg)
+                    }
+                    publish()
+                    if (wantSkip) { wantSkip = false; if (pending.isNotEmpty()) appendOne(true) }
+                    else if (host.ended() && radioOn() && !host.hasNext()) appendOne(true)
+                }
+            } catch (e: Exception) {
+                Logbook.add("ERR", "öneri alınamadı: ${e.message}")
+            } finally {
+                busy = false
+            }
+        }.start()
+    }
+
+    private fun appendOne(startNow: Boolean) {
+        val have = host.ids().toSet()
+        pending.removeAll { it.id in have }
+        val next = pending.removeFirstOrNull() ?: run { publish(); return }
+        publish()
+        fromSuggest.add(next.id)
+        shown.add(next.id)
+        host.append(Library.upsert(next), startNow)
+    }
+
+    companion object {
+        /** Aynı şarkının farklı yüklemeleri (aynı ad + sanatçı) bir kez görünsün. */
+        fun songKey(title: String, artist: String): String {
+            fun n(x: String) = x.lowercase()
+                .replace(Regex("\\(.*?\\)|\\[.*?\\]"), " ")
+                .replace(Regex("(?i)\\b(official|video|audio|lyrics?|music|hd|4k|klip|sözleri)\\b"), " ")
+                .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+            return n(title) + "|" + n(artist.split(",", "&", " ve ", " feat", " ft.").first())
+        }
+
+        private fun toSong(o: JSONObject) = Song(
+            id = o.getString("id"),
+            title = o.optString("title", "?"),
+            artist = o.optString("artist", ""),
+            durationSec = o.optLong("dur", 0),
+            thumb = o.optString("thumb", ""),
+        )
+    }
+}

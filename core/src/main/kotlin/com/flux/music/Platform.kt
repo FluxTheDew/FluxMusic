@@ -1,0 +1,51 @@
+package com.flux.music
+
+import org.json.JSONObject
+import java.io.File
+
+/** Basit anahtar-değer kaydı (Android'de SharedPreferences, masaüstünde JSON dosyası). */
+interface KeyValue {
+    fun get(key: String): String?
+    fun put(key: String, value: String?)
+    fun clear()
+}
+
+/**
+ * Ortak çekirdeğin platformdan istedikleri. Her uygulama açılışta doldurur;
+ * varsayılanlar masaüstü içindir.
+ */
+object Platform {
+    lateinit var dataDir: File
+    var log: (String) -> Unit = { println(it) }
+    var online: () -> Boolean = { true }
+    var unmetered: () -> Boolean = { true }
+    var store: (String) -> KeyValue = { name -> FileStore(File(dataDir, "$name.json")) }
+    /** Hesaptan çıkınca (Android: WebView çerezlerini sil). */
+    var onLogout: () -> Unit = {}
+    /** İndirme başladı (Android: ön plan servisi). */
+    var onDownloadsActive: () -> Unit = {}
+}
+
+/** JSON dosyasında tutulan anahtar-değer kaydı. */
+class FileStore(private val file: File) : KeyValue {
+    private val data: JSONObject = runCatching { JSONObject(file.readText()) }.getOrElse { JSONObject() }
+
+    @Synchronized override fun get(key: String): String? = if (data.has(key)) data.optString(key) else null
+
+    @Synchronized override fun put(key: String, value: String?) {
+        if (value == null) data.remove(key) else data.put(key, value)
+        save()
+    }
+
+    @Synchronized override fun clear() {
+        data.keys().asSequence().toList().forEach { data.remove(it) }
+        save()
+    }
+
+    private fun save() {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(data.toString())
+        tmp.renameTo(file)
+    }
+}
