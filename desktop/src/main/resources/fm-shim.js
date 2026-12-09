@@ -3,7 +3,7 @@
  * uzun işler (arama vb.) arka planda yapılır ve sonuç FMcb(req, …) ile verilir. */
 (function () {
   "use strict";
-  const ASYNC = new Set(["search", "importLink", "openList", "openYt", "home", "similar", "artist",
+  const ASYNC = new Set(["search", "searchAll", "importLink", "openList", "openYt", "home", "similar", "artist",
     "syncAccount", "syncList", "scanLocal", "login", "scLogin", "scSync", "pickDlDir", "pickLocalDir",
     "scTrack", "scComments", "scWave", "scLike", "scComment", "scFeed"]);
 

@@ -318,9 +318,101 @@ object YtAccount {
         }
         val listsTitle = all(r, "musicCarouselShelfRenderer").firstOrNull()
             ?.let { text(first(it, "musicCarouselShelfBasicHeaderRenderer")?.optJSONObject("title")) } ?: ""
+        // Masaüstü sanatçı sayfası: geniş kapak, aylık kitle, abone sayısı ve tüm raflar (Albümler, Single'lar, Videolar…).
+        val rawThumb = findThumbs(head)?.let { it.optJSONObject(it.length() - 1)?.optString("url") } ?: ""
+        val banner = if (head?.has("thumbnail") == true && rawThumb.contains("googleusercontent.com"))
+            rawThumb.replace(Regex("=w\\d+-h\\d+[^&]*$"), "=w1920-h800-p-l90-rj") else ""
+        val shelves = JSONArray()
+        for (shf in all(r, "musicCarouselShelfRenderer")) {
+            val title = text(first(shf, "musicCarouselShelfBasicHeaderRenderer")?.optJSONObject("title"))
+            val contents = shf.optJSONArray("contents") ?: continue
+            val items = JSONArray()
+            var wide = false
+            for (i in 0 until contents.length()) {
+                val tw = contents.optJSONObject(i)?.optJSONObject("musicTwoRowItemRenderer") ?: continue
+                if (tw.optString("aspectRatio").contains("16_9")) wide = true
+                card(tw, artists = true)?.let { items.put(it) }
+            }
+            if (title.isNotBlank() && items.length() > 0) shelves.put(JSONObject().put("title", title).put("wide", wide).put("items", items))
+        }
+        val subs = text(first(head?.optJSONObject("subscriptionButton"), "subscriberCountText"))
+        val monthly = text(head?.optJSONObject("monthlyListenerCount"))
+        val radio = first(head?.optJSONObject("startRadioButton"), "watchEndpoint")?.optString("playlistId") ?: ""
+        val shuffle = first(head?.optJSONObject("playButton"), "watchEndpoint")?.optString("playlistId") ?: ""
         return JSONObject().put("name", name).put("thumb", lastThumb(head)).put("songs", songs)
             .put("songsTitle", songsTitle).put("listsTitle", listsTitle)
             .put("lists", lists).put("all", allId ?: JSONObject.NULL)
+            .put("banner", banner).put("subs", subs).put("monthly", monthly)
+            .put("radio", radio).put("shuffle", shuffle).put("shelves", shelves)
+    }
+
+    /**
+     * YT Music'teki gibi "tümü" araması: {top:{kind, id|list|…, title, sub, thumb, shuffle, radio, songs:[…]}, items:[…]}.
+     * items: şarkı ({kind:"song", sub}), albüm/liste ({kind:"list", list}), sanatçı ({kind:"artist", id}).
+     */
+    fun searchAll(q: String): JSONObject {
+        val r = post("search", JSONObject().put("query", q))
+        val out = JSONObject()
+        first(r, "musicCardShelfRenderer")?.let { c ->
+            val top = JSONObject().put("title", text(c.optJSONObject("title")))
+                .put("sub", text(c.optJSONObject("subtitle"))).put("thumb", lastThumb(c.optJSONObject("thumbnail")))
+            val tap = c.optJSONObject("onTap")
+            val bid = first(tap, "browseEndpoint")?.optString("browseId") ?: first(c.optJSONObject("title"), "browseEndpoint")?.optString("browseId") ?: ""
+            val vid = first(tap, "watchEndpoint")?.optString("videoId") ?: ""
+            when {
+                bid.startsWith("UC") -> top.put("kind", "artist").put("id", bid).put("artist", bid)
+                vid.isNotEmpty() -> top.put("kind", "song").put("song", Song(
+                    id = "yt:$vid", title = top.optString("title"),
+                    artist = top.optString("sub").split(" • ").getOrNull(1)?.trim() ?: "",
+                    durationSec = 0, thumb = top.optString("thumb").ifEmpty { Yt.videoThumb(vid) },
+                ).uiJson())
+                else -> first(c, "watchPlaylistEndpoint")?.optString("playlistId")?.ifEmpty { null }?.let { top.put("kind", "list").put("list", it) }
+            }
+            val btns = c.optJSONArray("buttons")
+            if (btns != null) for (i in 0 until btns.length()) {
+                val b = btns.optJSONObject(i)?.optJSONObject("buttonRenderer") ?: continue
+                val icon = b.optJSONObject("icon")?.optString("iconType") ?: ""
+                val pl = first(b, "watchPlaylistEndpoint")?.optString("playlistId") ?: first(b, "watchEndpoint")?.optString("playlistId") ?: ""
+                if (pl.isEmpty()) continue
+                if (icon.contains("SHUFFLE")) top.put("shuffle", pl) else if (icon.contains("MIX") || icon.contains("RADIO")) top.put("radio", pl)
+            }
+            val songs = JSONArray()
+            for (li in all(c.optJSONArray("contents"), "musicResponsiveListItemRenderer")) song(li)?.let { s ->
+                songs.put(s.uiJson().put("sub", flexTexts(li).drop(1).filter { it.isNotBlank() }.joinToString(" • ")))
+            }
+            top.put("songs", songs)
+            if (top.has("kind")) out.put("top", top)
+        }
+        val items = JSONArray()
+        // Üst sonuçta zaten görünenler tekrar listelenmesin.
+        val seen = HashSet<String>()
+        out.optJSONObject("top")?.let { t ->
+            t.optString("id").takeIf { it.isNotEmpty() }?.let { seen.add(it) }
+            val ts = t.optJSONArray("songs")
+            if (ts != null) for (i in 0 until ts.length()) ts.optJSONObject(i)?.optString("id")?.let { seen.add(it) }
+        }
+        for (li in all(first(r, "sectionListRenderer")?.optJSONArray("contents"), "musicResponsiveListItemRenderer")) {
+            val sub = flexTexts(li).drop(1).filter { it.isNotBlank() }.joinToString(" • ")
+            val thumb = lastThumb(li.optJSONObject("thumbnail"))
+            val vid = li.optJSONObject("playlistItemData")?.optString("videoId")
+            if (!vid.isNullOrEmpty()) {
+                val s = song(li) ?: continue
+                if (seen.add(s.id)) items.put(s.uiJson().put("kind", "song").put("sub", sub))
+                continue
+            }
+            val title = flexTexts(li).firstOrNull()?.takeIf { it.isNotBlank() } ?: continue
+            val be = li.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint") ?: continue
+            val bid = be.optString("browseId")
+            val o = JSONObject().put("title", title).put("sub", sub).put("thumb", thumb).put("artist", sub)
+            when {
+                bid.startsWith("UC") -> o.put("kind", "artist").put("id", bid).put("artist", bid)
+                bid.startsWith("VL") -> o.put("kind", "list").put("list", bid.removePrefix("VL"))
+                else -> first(li, "watchPlaylistEndpoint")?.optString("playlistId")?.ifEmpty { null }
+                    ?.let { o.put("kind", "list").put("list", it) } ?: continue
+            }
+            if (seen.add(bid)) items.put(o)
+        }
+        return out.put("items", items)
     }
 
     private fun flexTexts(r: JSONObject): List<String> {
@@ -390,11 +482,14 @@ object YtAccount {
         return out
     }
 
-    private fun card(it: JSONObject): JSONObject? {
+    private fun card(it: JSONObject, artists: Boolean = false): JSONObject? {
         val title = text(it.optJSONObject("title")).ifBlank { return null }
         val sub = text(it.optJSONObject("subtitle"))
         val thumb = lastThumb(it.optJSONObject("thumbnailRenderer"))
         val nav = it.optJSONObject("navigationEndpoint")
+        if (artists) nav?.optJSONObject("browseEndpoint")?.optString("browseId")?.takeIf { b -> b.startsWith("UC") }?.let { uc ->
+            return JSONObject().put("kind", "artist").put("id", uc).put("artist", uc).put("title", title).put("sub", sub).put("thumb", thumb)
+        }
         val parts = sub.split(" • ").map { s -> s.trim() }.filter { s -> s.isNotEmpty() }
         nav?.optJSONObject("watchEndpoint")?.optString("videoId")?.ifEmpty { null }?.let { vid ->
             return Song(

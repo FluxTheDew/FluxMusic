@@ -24,7 +24,7 @@ class Bridge(private val player: MpvPlayer, private val version: String) {
 
     /** Uzun işler (ağ): arayüz FMcb(req, sonuç) bekler. */
     val asyncMethods = setOf(
-        "search", "importLink", "openList", "openYt", "home", "similar", "artist",
+        "search", "searchAll", "importLink", "openList", "openYt", "home", "similar", "artist",
         "syncAccount", "syncList", "scanLocal",
         "login", "scLogin", "scSync", "pickDlDir", "pickLocalDir",
         "scTrack", "scComments", "scWave", "scLike", "scComment", "scFeed",
@@ -49,6 +49,7 @@ class Bridge(private val player: MpvPlayer, private val version: String) {
         if (name in asyncMethods) return str(async {
             when (name) {
                 "search" -> if (s(3) == "sc") Sc.searchJson(s(1), s(2)) else Yt.search(s(1), s(2))
+                "searchAll" -> if (s(2) == "sc") Sc.searchAll(s(1)) else YtAccount.searchAll(s(1))
                 "importLink" -> Yt.importLink(s(1))
                 "openList" -> if (s(1).startsWith("sc:")) Sc.openList(s(1).removePrefix("sc:")) else Yt.playlist(s(1))
                 "openYt" -> if (s(1).startsWith("sc:")) Sc.openList(s(1).removePrefix("sc:")) else try {

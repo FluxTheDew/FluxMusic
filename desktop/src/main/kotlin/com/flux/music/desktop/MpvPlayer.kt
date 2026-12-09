@@ -176,6 +176,8 @@ class MpvPlayer(private val sock: File) : QueueHost {
                 if (tok != loadToken) return@post
                 url.onSuccess { u ->
                     send("set_property", "pause", !want)
+                    val scStream = Library.get(id)?.isSc == true && !File(u).exists()
+                    send("set_property", "http-proxy", if (scStream) Net.scProxyUrl() ?: "" else "")
                     send("loadfile", u, "replace")
                 }.onFailure { onError(it.message ?: "çözülemedi") }
             }

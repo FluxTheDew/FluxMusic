@@ -103,7 +103,7 @@ object Downloads {
                     val hls = Platform.downloadHls ?: throw IOException("bu parça sadece HLS akışı veriyor (ffmpeg gerekli)")
                     part.delete()
                     hls(st.url, part)
-                } else fetch(st.url, part, job)
+                } else fetch(st.url, part, job, Net.viaProxy())
                 dest.delete()
                 if (!part.renameTo(dest)) throw IOException("dosya taşınamadı")
                 Logbook.add("DL", "${s.title} ▸ indirildi (${dest.length() / 1024} KB, SoundCloud)")
@@ -137,7 +137,7 @@ object Downloads {
     }
 
     /** Parça parça indir; yarıda kalan .part dosyası kaldığı yerden devam eder. */
-    private fun fetch(url: String, part: File, job: Job) {
+    private fun fetch(url: String, part: File, job: Job, http: okhttp3.OkHttpClient = Net.client) {
         RandomAccessFile(part, "rw").use { out ->
             var pos = out.length()
             out.seek(pos)
@@ -150,7 +150,7 @@ object Downloads {
                     .header("Range", "bytes=$pos-$end")
                     .apply { Net.streamHeaders.forEach { (k, v) -> header(k, v) } }
                     .build()
-                Net.client.newCall(req).execute().use { r ->
+                http.newCall(req).execute().use { r ->
                     if (r.code == 416) { total = pos; return@use }
                     if (r.code != 206 && r.code != 200) throw IOException("HTTP ${r.code}")
                     if (r.code == 200 && pos > 0) {

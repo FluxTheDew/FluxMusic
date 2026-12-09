@@ -58,6 +58,7 @@
           <button type="submit">ARA</button>
         </form>
         <div class="seg" id="s-filter">
+          <button type="button" data-f="all" class="only-desktop" aria-pressed="false">TÜMÜ</button>
           <button type="button" data-f="songs" aria-pressed="true">ŞARKI</button>
           <button type="button" data-f="videos" aria-pressed="false">VİDEO</button>
           <button type="button" data-f="albums" aria-pressed="false">ALBÜM</button>
@@ -82,6 +83,11 @@
           <button class="lib-mode" type="button" id="lib-mode" title="dokun: sonraki görünüm"><span id="lib-mode-name">LİSTELER</span><i>⇄</i></button>
           <button class="ib" type="button" id="lib-find" aria-label="ara">⌕</button>
           <button class="ib" type="button" id="lib-new" aria-label="yeni">＋</button>
+          <div class="lib-view only-desktop" id="lib-view">
+            <input type="range" id="lib-size" min="0.7" max="1.8" step="0.05" value="1" aria-label="boyut" title="boyut" />
+            <button class="ib" type="button" data-v="list" aria-label="liste görünümü" title="liste">☰</button>
+            <button class="ib" type="button" data-v="grid" aria-label="kart görünümü" title="kartlar">▦</button>
+          </div>
         </div>
         <label class="search" id="lib-search" hidden>
           <span class="ic" aria-hidden="true">&gt;</span>
@@ -150,7 +156,8 @@
               <button type="button" class="sc-play" id="sc-play" title="çal / duraklat">▶</button>
               <div class="sc-head">
                 <h1 id="sc-title">—</h1>
-                <div class="sc-meta"><button type="button" class="sc-user-link" id="sc-artist">—</button><span id="sc-sub"></span></div>
+                <div class="sc-meta"><button type="button" class="sc-user-link" id="sc-artist">—</button><span id="sc-tsub"></span></div>
+                <div class="sc-lim mono" id="sc-lim" hidden></div>
               </div>
             </div>
             <div class="sc-wave" id="sc-wave">
@@ -293,6 +300,14 @@
               <button class="btn btn-danger" type="button" id="sc-logout">ÇIKIŞ</button>
             </div>
             <p class="note" style="margin-top:.8rem">Eşitleme beğenilenleri ve SoundCloud listelerini KİTAPLIK → LİSTELER'e getirir (tekrar eşitleyince günceller, kopyalamaz).</p>
+          </div>
+          <div class="opt col sc-proxy">
+            <div class="head"><div class="n">Ağ yolu (ülke engeli)</div></div>
+            <div class="d" style="margin-top:-.35rem">Bazı parçalar Türkiye'de engelli. Tor ağını seçersen tüm SoundCloud istekleri ve akışlar Tor üzerinden gider, engeli aşar. Bilgisayarında Tor servisi çalışıyor olmalı (<span class="mono">127.0.0.1:9050</span>).</div>
+            <div class="seg" data-pref="scNet">
+              <button data-v="direct" class="btn">NORMAL</button>
+              <button data-v="tor" class="btn">TOR AĞINDAN</button>
+            </div>
           </div>
         </div>
 

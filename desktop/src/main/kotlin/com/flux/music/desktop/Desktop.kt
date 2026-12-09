@@ -1,6 +1,7 @@
 package com.flux.music.desktop
 
 import com.flux.music.Logbook
+import com.flux.music.Net
 import com.flux.music.Platform
 import okhttp3.Request
 import okhttp3.Response
@@ -62,7 +63,8 @@ object Desktop {
         val fmt = when (out.name.removeSuffix(".part").substringAfterLast('.')) {
             "mp3" -> "mp3"; "opus" -> "ogg"; else -> "ipod"
         }
-        val p = ProcessBuilder("ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", url, "-vn", "-c", "copy", "-f", fmt, out.absolutePath)
+        val proxy = Net.scProxyUrl()?.let { listOf("-http_proxy", it) } ?: emptyList()
+        val p = ProcessBuilder(listOf("ffmpeg", "-nostdin", "-loglevel", "error", "-y") + proxy + listOf("-i", url, "-vn", "-c", "copy", "-f", fmt, out.absolutePath))
             .redirectErrorStream(true).start()
         val log = p.inputStream.bufferedReader().readText()
         try {
