@@ -4,6 +4,17 @@
 param([switch]$Remove, [string]$Dest = (Join-Path $env:LOCALAPPDATA 'Programs\FluxMusic'))
 $ErrorActionPreference = 'Stop'
 $src = $PSScriptRoot
+# Kaynak klasöründen (desktop\windows) çalıştırıldıysa derlenmiş paketi kullan; yoksa söyle.
+if (-not (Test-Path (Join-Path $src 'FluxMusic.exe'))) {
+    $built = Join-Path $src '..\build\windows\FluxMusic'
+    if (Test-Path (Join-Path $built 'FluxMusic.exe')) { $src = (Resolve-Path $built).Path }
+    elseif (-not $Remove) {
+        Write-Host 'Bu klasörde FluxMusic.exe yok: burası kaynak klasörü, paket değil.' -ForegroundColor Red
+        Write-Host 'Önce paketi derle:  powershell -ExecutionPolicy Bypass -File desktop\windows\package.ps1 -Mpv'
+        Write-Host 'ya da Releases sayfasından FluxTube-Music-windows.zip indir.'
+        exit 1
+    }
+}
 $links = @(
     (Join-Path ([Environment]::GetFolderPath('Programs')) 'Flux Music.lnk'),
     (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Flux Music.lnk')
@@ -24,6 +35,7 @@ if ($src.TrimEnd('\') -ne $Dest.TrimEnd('\')) {
     Copy-Item -Recurse -Force (Join-Path $src '*') $Dest
 }
 $exe = Join-Path $Dest 'FluxMusic.exe'
+if (-not (Test-Path $exe)) { Write-Host "Kurulum başarısız: $exe oluşmadı." -ForegroundColor Red; exit 1 }
 $shell = New-Object -ComObject WScript.Shell
 foreach ($l in $links) {
     $s = $shell.CreateShortcut($l)
