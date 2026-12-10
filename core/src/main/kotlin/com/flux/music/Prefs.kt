@@ -21,7 +21,7 @@ object Prefs {
         "autoUpdate" to "true",   // masaüstü: yeni sürümü kendiliğinden indirip kur
         // masaüstü: Discord'da "dinliyor" durumu
         "discord" to "true",
-        "discordAppId" to "",     // Discord geliştirici portalındaki "Flux Music" uygulamasının kimliği
+        "discordAppId" to "",     // boşsa DiscordRpc.APP_ID ("Flux Music" uygulaması)
         "discordTitle" to "true", // şarkı adını göster
         "discordArtist" to "true", // sanatçıyı göster
         "discordCover" to "true", // kapağı göster

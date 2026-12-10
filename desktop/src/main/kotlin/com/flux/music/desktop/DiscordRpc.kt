@@ -36,7 +36,7 @@ class DiscordRpc(private val player: MpvPlayer) {
         }, "discord-rpc").apply { isDaemon = true; start() }
     }
 
-    private fun appId() = Prefs.get("discordAppId").trim()
+    private fun appId() = Prefs.get("discordAppId").trim().ifEmpty { APP_ID }
 
     private fun tick() {
         val want = Prefs.get("discord") == "true" && appId().isNotEmpty()
@@ -187,6 +187,8 @@ class DiscordRpc(private val player: MpvPlayer) {
     companion object {
         /** Ayarlardaki rozet için: KAPALI | KİMLİK YOK | DISCORD YOK | BAĞLI */
         @Volatile var status = "—"
+        /** Discord geliştirici portalındaki "Flux Music" uygulaması. */
+        const val APP_ID = "1580670742280798345"
         const val ICON = "https://raw.githubusercontent.com/FluxTheDew/FluxMusic/main/desktop/dist/icons/256.png"
     }
 }
