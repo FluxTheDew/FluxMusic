@@ -46,6 +46,7 @@ object AndroidPlatform {
             CookieManager.getInstance().flush()
         }
         Platform.onDownloadsActive = { DownloadService.start(app) }
+        Platform.downloadHls = { url, out, progress -> hlsToFile(url, out, progress) }
         // Giriş penceresinin (WebView) çerezleri: Google döndürdükçe orada tazeleniyor.
         Platform.freshYtCookie = {
             CookieManager.getInstance().getCookie("https://music.youtube.com")?.takeIf { it.contains("SAPISID=") }
@@ -67,10 +68,17 @@ class PrefsStore(private val sp: SharedPreferences) : KeyValue {
     override fun clear() { sp.edit().clear().apply() }
 }
 
-/** Oynatıcının çözdüğü adres: YouTube "ytm:<videoId>", SoundCloud "scm:<parçaId>", yerel dosya yolu. */
+/**
+ * Oynatıcının çözdüğü adres: YouTube "ytm:<videoId>", yerel dosya yolu, SoundCloud "sch:<parçaId>"
+ * (HLS akış listesi: SoundCloud tam parçaları artık neredeyse hep böyle veriyor) ya da "scm:<parçaId>"
+ * (indirilmiş dosya, düz akış ya da YouTube'dan çalınan engelli parça; bkz. [ScHls]).
+ */
 fun Song.mediaItem(): MediaItem {
+    val local = file?.let { java.io.File(it).exists() } == true
+    val hls = isSc && !local && id !in ScHls.notHls
     val uri = when {
         isYt -> "ytm:$videoId"
+        hls -> "sch:$scId"
         isSc -> "scm:$scId"
         else -> file ?: ""
     }
@@ -79,6 +87,7 @@ fun Song.mediaItem(): MediaItem {
     return MediaItem.Builder()
         .setMediaId(id)
         .setUri(uri)
+        .apply { if (hls) setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8) }
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle(title)
@@ -92,6 +101,13 @@ fun Song.mediaItem(): MediaItem {
 }
 
 fun mediaItemOf(id: String): MediaItem? = Library.get(id)?.mediaItem()
+
+/** SoundCloud parçası HLS olarak çalınamıyor (düz akış, ülke engeli, indirilmiş): öğe "scm:" ile yeniden kurulur. */
+object ScHls {
+    class NotHls(msg: String) : java.io.IOException(msg)
+    /** Bu oturumda HLS olmadığı anlaşılan parçalar (kitaplık kimliği). */
+    val notHls: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+}
 
 /** İndirmeler sürerken uygulama arka plana atılsa da işlem ölmesin. */
 class DownloadService : Service() {
@@ -152,5 +168,54 @@ class DownloadService : Service() {
             runCatching { ctx.startForegroundService(Intent(ctx, DownloadService::class.java)) }
                 .onFailure { Logbook.add("ERR", "indirme servisi başlatılamadı: ${it.message}") }
         }
+    }
+}
+
+/**
+ * SoundCloud HLS parçasını indir. AAC (fMP4) birleşimi ileri sarılamaz; MediaExtractor + MediaMuxer
+ * ile normal MP4'e (m4a) aktarılır, ses yeniden kodlanmaz. MP3 / Opus parçaları olduğu gibi birleşir.
+ */
+private fun hlsToFile(url: String, out: java.io.File, progress: (Double) -> Unit) {
+    val frag = java.io.File(out.path + ".frag")
+    try {
+        val fmp4 = Hls.concat(url, frag) { progress(it * 0.97) }
+        if (!fmp4) {
+            out.delete()
+            if (!frag.renameTo(out)) throw java.io.IOException("dosya taşınamadı")
+            return
+        }
+        val ex = android.media.MediaExtractor()
+        var mux: android.media.MediaMuxer? = null
+        try {
+            ex.setDataSource(frag.path)
+            val track = (0 until ex.trackCount).firstOrNull {
+                ex.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            } ?: throw java.io.IOException("HLS: ses izi yok")
+            ex.selectTrack(track)
+            val fmt = ex.getTrackFormat(track)
+            out.delete()
+            val m = android.media.MediaMuxer(out.path, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            mux = m
+            val t = m.addTrack(fmt)
+            m.start()
+            val size = if (fmt.containsKey(android.media.MediaFormat.KEY_MAX_INPUT_SIZE)) fmt.getInteger(android.media.MediaFormat.KEY_MAX_INPUT_SIZE) else 0
+            val buf = java.nio.ByteBuffer.allocate(maxOf(size, 256 * 1024))
+            val info = android.media.MediaCodec.BufferInfo()
+            while (true) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                val n = ex.readSampleData(buf, 0)
+                if (n < 0) break
+                info.set(0, n, ex.sampleTime, android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                m.writeSampleData(t, buf, info)
+                ex.advance()
+            }
+            m.stop()
+        } finally {
+            runCatching { mux?.release() }
+            ex.release()
+        }
+        progress(1.0)
+    } finally {
+        frag.delete()
     }
 }

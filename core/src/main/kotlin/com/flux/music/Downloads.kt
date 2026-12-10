@@ -96,7 +96,7 @@ object Downloads {
             val base = fileBase(s)
             val dest: File
             // SoundCloud'da burada tam inmeyen parça: aynı şarkı YouTube'dan.
-            // HLS'yi dosyaya indirecek araç yoksa (Android) o da YouTube'dan.
+            // HLS'yi dosyaya indirecek araç yoksa o da YouTube'dan.
             val scSt = if (s.isSc) try { Sc.stream(s.scId).takeIf { !it.hls || Platform.downloadHls != null } } catch (e: Sc.Limited) { null } else null
             if (scSt != null) {
                 val st = scSt
@@ -105,7 +105,7 @@ object Downloads {
                 if (st.hls) {
                     val hls = Platform.downloadHls ?: throw IOException("bu parça sadece HLS akışı veriyor (ffmpeg gerekli)")
                     part.delete()
-                    hls(st.url, part)
+                    hls(st.url, part) { job.progress = it }
                 } else fetch(st.url, part, job)
                 dest.delete()
                 if (!part.renameTo(dest)) throw IOException("dosya taşınamadı")

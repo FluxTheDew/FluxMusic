@@ -106,6 +106,15 @@ class PlaybackService : MediaSessionService() {
     /** Yükleme iş parçacığında çalışır; ağ çağrısı yapabilir. */
     private fun resolve(spec: DataSpec): DataSpec {
         val u = spec.uri
+        if (u.scheme == "sch") {
+            // HLS olarak kurulmuş SoundCloud öğesi: akış listesinin adresi. Değilse öğe "scm:" ile yeniden kurulur.
+            val id = "sc:" + u.schemeSpecificPart
+            if (Library.get(id)?.file?.let { File(it).exists() } == true) { ScHls.notHls.add(id); throw ScHls.NotHls("indirilmiş") }
+            if (!Net.online()) throw IOException("çevrimdışı ve indirilmemiş")
+            val st = try { Sc.stream(u.schemeSpecificPart) } catch (e: Sc.Limited) { null }
+            if (st == null || !st.hls) { ScHls.notHls.add(id); throw ScHls.NotHls("HLS değil") }
+            return spec.withUri(Uri.parse(st.url))
+        }
         if (u.scheme != "ytm" && u.scheme != "scm") return spec
         val sc = u.scheme == "scm"
         val song = Library.get((if (sc) "sc:" else "yt:") + u.schemeSpecificPart)
@@ -152,6 +161,14 @@ class PlaybackService : MediaSessionService() {
             val item = player.currentMediaItem
             val id = item?.mediaId ?: ""
             val song = Library.get(id)
+            // SoundCloud parçası HLS değilmiş: düz akış / YouTube yolu ile yeniden kur, kaldığı yerden sürdür.
+            if (song != null && generateSequence<Throwable>(error) { it.cause }.any { it is ScHls.NotHls } && id in ScHls.notHls) {
+                val pos = player.currentPosition
+                player.replaceMediaItem(player.currentMediaItemIndex, song.mediaItem())
+                player.seekTo(player.currentMediaItemIndex, pos)
+                player.prepare()
+                return
+            }
             Logbook.add("ERR", "${song?.title ?: id}: ${error.cause?.message ?: error.errorCodeName}")
             // Kullanıcı çalmak istemiyorsa (ör. açılışta geri yükleme) kendi kendine ilerleme.
             if (!player.playWhenReady) return

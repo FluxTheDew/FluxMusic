@@ -26,8 +26,8 @@ object Platform {
     var freshYtCookie: (() -> String?)? = null
     /** İndirme başladı (Android: ön plan servisi). */
     var onDownloadsActive: () -> Unit = {}
-    /** HLS akışını dosyaya indir (masaüstü: ffmpeg). Yoksa HLS-only parçalar indirilemez. */
-    var downloadHls: ((url: String, out: java.io.File) -> Unit)? = null
+    /** HLS akışını dosyaya indir (masaüstü: ffmpeg, Android: [Hls] + MP4'e çevirme). Yoksa HLS-only parçalar indirilemez. */
+    var downloadHls: ((url: String, out: java.io.File, progress: (Double) -> Unit) -> Unit)? = null
 }
 
 /** JSON dosyasında tutulan anahtar-değer kaydı. */

@@ -29,7 +29,7 @@ fun main(args: Array<String>) {
     Sc.init()
     Yt.init()
     Platform.onDownloadsActive = {} // masaüstünde arka plan servisi gerekmez
-    Platform.downloadHls = Desktop::ffmpegHls
+    Platform.downloadHls = { url, out, _ -> Desktop.ffmpegHls(url, out) }
 
     val web = File(arg("--web") ?: "app/src/main/assets/web")
     require(File(web, "index.html").isFile) { "arayüz bulunamadı: ${web.absolutePath}" }
