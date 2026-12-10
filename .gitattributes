@@ -1,0 +1,14 @@
+# Windows'ta da çalışılabilsin: Linux betikleri LF kalmalı (CRLF olursa "bad interpreter").
+* text=auto
+*.sh text eol=lf
+gradlew text eol=lf
+desktop/dist/fluxtube-music text eol=lf
+desktop/dist/*.desktop text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.ico binary
+*.jar binary
+*.png binary
+*.webp binary
+*.woff2 binary

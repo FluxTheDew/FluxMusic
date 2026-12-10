@@ -171,7 +171,7 @@ object Library {
         writer.execute {
             val tmp = File(store.parentFile, "library.json.tmp")
             tmp.writeText(snapshot)
-            tmp.renameTo(store)
+            moveOver(tmp, store)
         }
     }
 
@@ -332,5 +332,5 @@ object Library {
     /** Arayüz yeniden çizsin (dosya değişti ama kayıt değişmedi). */
     fun bump() { rev++ }
 
-    fun artFile(id: String): File = File(artDir, id.replace(':', '_').replace('/', '_') + ".jpg")
+    fun artFile(id: String): File = File(artDir, id.replace(':', '_').replace('/', '_').replace('\\', '_') + ".jpg")
 }

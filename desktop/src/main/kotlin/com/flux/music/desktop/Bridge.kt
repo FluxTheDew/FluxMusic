@@ -246,6 +246,8 @@ class Bridge(private val player: MpvPlayer, private val version: String) {
             "checkUpdate" -> { Updater.check(); void }
             "installUpdate" -> { Updater.install(); void }
             "restartApp" -> { Updater.restart(); void }
+            // Pencere kapanırken: sıra kaydedilsin, mpv kapansın (Windows'ta süreç nazikçe durdurulamıyor).
+            "quit" -> { kotlin.concurrent.thread { Thread.sleep(150); System.exit(0) }; void }
 
             // teşhis, olaylar
             "boot" -> { Logbook.add("SYS", "arayüz: ${s(0)}"); void }

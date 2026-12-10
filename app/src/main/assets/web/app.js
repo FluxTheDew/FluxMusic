@@ -2195,6 +2195,58 @@
     FM.refreshSuggestions();
   });
 
+  // --- Windows medya denetimleri -----------------------------------------------------------------------
+  // Ses mpv'de çalıyor, pencerede değil; bu yüzden klavyedeki medya tuşları ve Windows'un medya
+  // göstergesi uygulamayı görmüyordu. Pencerede duyulmayan bir ses döndürülür ki tarayıcı çekirdeği
+  // sisteme bir medya oturumu açsın; başlık, kapak ve tuşlar Media Session ile çekirdeğe bağlanır.
+  // (Linux'ta bunu pencere başlatıcı MPRIS ile yapıyor.) Pencere window.FM_MEDIA'yı kendisi koyar.
+  const media = { audio: null, id: null };
+
+  function silentWav(secs) {
+    const rate = 8000, n = rate * secs, b = new Uint8Array(44 + n), v = new DataView(b.buffer);
+    const str = (o, t) => { for (let i = 0; i < t.length; i++) b[o + i] = t.charCodeAt(i); };
+    str(0, "RIFF"); v.setUint32(4, 36 + n, true); str(8, "WAVEfmt ");
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+    str(36, "data"); v.setUint32(40, n, true);
+    b.fill(128, 44);
+    return URL.createObjectURL(new Blob([b], { type: "audio/wav" }));
+  }
+
+  function mediaTick() {
+    const ms = navigator.mediaSession;
+    if (!ms || !window.MediaMetadata) return;
+    if (!media.audio) {
+      media.audio = new Audio(silentWav(30));
+      media.audio.loop = true;
+      const on = (name, fn) => { try { ms.setActionHandler(name, fn); } catch (e) { /* bu eylem yok */ } };
+      on("play", () => FM.play());
+      on("pause", () => FM.pause());
+      on("stop", () => FM.pause());
+      on("nexttrack", () => FM.next());
+      on("previoustrack", () => FM.prev());
+      on("seekto", (d) => { if (d && d.seekTime != null) FM.seek(Math.round(d.seekTime * 1000)); });
+    }
+    const a = media.audio, cur = S.cur;
+    const playing = !!cur && !!(S.playing || (S.want && S.state !== 4));
+    if (!cur) {
+      if (media.id !== null) { media.id = null; ms.metadata = null; }
+    } else if (cur.id !== media.id) {
+      media.id = cur.id;
+      ms.metadata = new MediaMetadata({
+        title: cur.title || "", artist: cur.artist || "",
+        artwork: [{ src: new URL(ART + encodeURIComponent(cur.id), location.href).href, sizes: "512x512", type: "image/jpeg" }],
+      });
+    }
+    if (playing && a.paused) a.play().catch(() => {});
+    if (!playing && !a.paused) a.pause();
+    ms.playbackState = !cur ? "none" : playing ? "playing" : "paused";
+    const dur = (S.dur || 0) / 1000;
+    if (cur && dur > 0 && ms.setPositionState) {
+      try { ms.setPositionState({ duration: dur, position: Math.min(Math.max(0, (S.pos || 0) / 1000), dur), playbackRate: 1 }); } catch (e) { /* geçersiz konum */ }
+    }
+  }
+
   // --- döngü ------------------------------------------------------------------------------------------
 
   let ticks = 0;
@@ -2203,6 +2255,7 @@
     const s = J(FM.state(), null);
     if (!s) return;
     S = s;
+    if (window.FM_MEDIA) mediaTick();
     const libChanged = s.lrev !== lrev;
     if (libChanged) {
       lrev = s.lrev;

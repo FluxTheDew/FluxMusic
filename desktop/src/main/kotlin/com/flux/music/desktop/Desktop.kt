@@ -15,9 +15,99 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Masaüstüne özgü yardımcılar: klasör seçme penceresi, HLS indirme. */
+/** Masaüstüne özgü yardımcılar: program bulma, klasör seçme penceresi, HLS indirme. */
 object Desktop {
-    private fun has(cmd: String) = System.getenv("PATH").orEmpty().split(File.pathSeparator).any { File(it, cmd).canExecute() }
+    val windows = System.getProperty("os.name").orEmpty().startsWith("Windows", true)
+
+    /** Kurulu klasör (…/lib/x.jar'ın iki üstü); geliştirme sırasında (build/classes) null. */
+    val home: File? by lazy {
+        runCatching {
+            File(Desktop::class.java.protectionDomain.codeSource.location.toURI())
+                .takeIf { it.isFile && it.parentFile.name == "lib" }?.parentFile?.parentFile
+        }.getOrNull()
+    }
+
+    /** Programı PATH'te ara (Windows'ta .exe ile); tam yolu ya da null. */
+    fun find(cmd: String): String? {
+        val names = if (windows && !cmd.contains('.')) listOf("$cmd.exe") else listOf(cmd)
+        for (dir in System.getenv("PATH").orEmpty().split(File.pathSeparator)) {
+            if (dir.isBlank()) continue
+            for (n in names) File(dir, n).takeIf { it.isFile && it.canExecute() }?.let { return it.absolutePath }
+        }
+        return null
+    }
+
+    private fun has(cmd: String) = find(cmd) != null
+
+    /**
+     * Uygulamayla gelen ya da sistemde kurulu yardımcı program (mpv, ffmpeg). Sıra: FLUX_<AD> ortam
+     * değişkeni, kurulu klasördeki kopya, PATH, Windows'ta bilinen kurulum yerleri (winget/scoop
+     * PATH'i ancak yeniden oturum açınca güncelliyor).
+     */
+    fun tool(name: String): String? {
+        System.getenv("FLUX_" + name.uppercase())?.takeIf { it.isNotBlank() }?.let { return it }
+        val exe = if (windows) "$name.exe" else name
+        home?.let { h ->
+            listOf(File(h, "$name/$exe"), File(h, "bin/$exe"), File(h, exe)).firstOrNull { it.isFile }?.let { return it.absolutePath }
+        }
+        find(name)?.let { return it }
+        if (!windows) return null
+        val local = System.getenv("LOCALAPPDATA")?.let { File(it) }
+        val user = File(System.getProperty("user.home"))
+        val spots = ArrayList<File>()
+        local?.let { l ->
+            spots += File(l, "Microsoft/WinGet/Links/$exe")
+            File(l, "Microsoft/WinGet/Packages").listFiles()?.filter { it.name.contains(name, true) }?.forEach { pkg ->
+                pkg.walkTopDown().maxDepth(3).firstOrNull { it.isFile && it.name.equals(exe, true) }?.let { spots += it }
+            }
+            spots += File(l, "Programs/$name/$exe")
+        }
+        spots += File(user, "scoop/shims/$exe")
+        for (pf in listOf("ProgramFiles", "ProgramFiles(x86)", "ChocolateyInstall")) System.getenv(pf)?.let {
+            spots += File(it, "$name/$exe"); spots += File(it, "bin/$exe")
+        }
+        return spots.firstOrNull { it.isFile }?.absolutePath
+    }
+
+    /** Adresi varsayılan tarayıcıda aç. */
+    fun openUrl(url: String) {
+        val cmd = if (windows) listOf("rundll32", "url.dll,FileProtocolHandler", url) else listOf("xdg-open", url)
+        ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+    }
+
+    /** Pencere başlatıcı (FluxMusic.exe) seçme pencerelerini de açar: --pick-folder / --pick-image. */
+    private fun launcher(): File? = home?.let { File(it, "FluxMusic.exe") }?.takeIf { it.isFile }
+
+    private fun ask(cmd: List<String>): String? {
+        val p = ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        p.outputStream.close()
+        val out = p.inputStream.bufferedReader(Charsets.UTF_8).readText().trim().removePrefix("\uFEFF")
+        p.waitFor()
+        return out.takeIf { p.exitValue() == 0 && it.isNotEmpty() }
+    }
+
+    private fun powershell(script: String) = listOf(
+        "powershell", "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-Command",
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $script",
+    )
+
+    private fun psq(s: String) = "'" + s.replace("'", "''") + "'"
+
+    private fun pickFolderWindows(title: String, from: String): String? {
+        val cmd = launcher()?.let { listOf(it.absolutePath, "--pick-folder", title, from) } ?: powershell(
+            "\$d=New-Object System.Windows.Forms.FolderBrowserDialog; \$d.Description=${psq(title)}; \$d.SelectedPath=${psq(from)}; " +
+                "if(\$d.ShowDialog() -eq 'OK'){[Console]::Out.Write(\$d.SelectedPath)}",
+        )
+        return ask(cmd)?.takeIf { File(it).isDirectory }
+    }
+
+    private fun pickImageWindows(title: String): File? {
+        val cmd = launcher()?.let { listOf(it.absolutePath, "--pick-image", title) } ?: powershell(
+            "\$d=New-Object System.Windows.Forms.OpenFileDialog; \$d.Title=${psq(title)}; \$d.Filter='Resim|*.jpg;*.jpeg;*.png;*.webp'; " +
+                "if(\$d.ShowDialog() -eq 'OK'){[Console]::Out.Write(\$d.FileName)}",
+        )
+        return ask(cmd)?.let { File(it) }?.takeIf { it.isFile }
+    }
 
     /**
      * Sistemin kendi "klasör seç" penceresi (KDE: kdialog, diğerleri: zenity).
@@ -26,6 +116,7 @@ object Desktop {
     fun pickFolder(title: String, start: String?): String? {
         val home = System.getProperty("user.home")
         val from = start?.takeIf { File(it).isDirectory } ?: home
+        if (windows) return pickFolderWindows(title, from)
         val kde = System.getenv("XDG_CURRENT_DESKTOP").orEmpty().contains("KDE", true)
         val cmd = when {
             kde && has("kdialog") -> listOf("kdialog", "--title", title, "--getexistingdirectory", from)
@@ -42,6 +133,7 @@ object Desktop {
 
     /** Resim dosyası seç (liste kapağı). Vazgeçilirse null. */
     fun pickImage(title: String): File? {
+        if (windows) return pickImageWindows(title)
         val home = System.getProperty("user.home")
         val kde = System.getenv("XDG_CURRENT_DESKTOP").orEmpty().contains("KDE", true)
         val cmd = when {
@@ -56,13 +148,20 @@ object Desktop {
         return File(out).takeIf { p.exitValue() == 0 && out.isNotEmpty() && it.isFile }
     }
 
-    /** HLS akışını ffmpeg ile tek dosyaya indir (yeniden kodlamadan). */
-    fun ffmpegHls(url: String, out: File) {
-        if (!has("ffmpeg")) throw IOException("ffmpeg kurulu değil (SoundCloud HLS indirmesi için gerekli)")
+    /**
+     * HLS akışını tek dosyaya indir (yeniden kodlamadan). ffmpeg varsa onunla (ileri sarılabilir
+     * düzgün dosya); yoksa parçalar doğrudan birleştirilir (mpv bunu da çalar).
+     */
+    fun hls(url: String, out: File, progress: (Double) -> Unit) {
+        val ffmpeg = tool("ffmpeg")
+        if (ffmpeg != null) ffmpegHls(ffmpeg, url, out) else com.flux.music.Hls.concat(url, out, progress)
+    }
+
+    private fun ffmpegHls(ffmpeg: String, url: String, out: File) {
         val fmt = when (out.name.removeSuffix(".part").substringAfterLast('.')) {
             "mp3" -> "mp3"; "opus" -> "ogg"; else -> "ipod"
         }
-        val p = ProcessBuilder("ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", url, "-vn", "-c", "copy", "-f", fmt, out.absolutePath)
+        val p = ProcessBuilder(ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-i", url, "-vn", "-c", "copy", "-f", fmt, out.absolutePath)
             .redirectErrorStream(true).start()
         val log = p.inputStream.bufferedReader().readText()
         try {
@@ -98,20 +197,52 @@ object BrowserLogin {
     /** Bekleyen girişten vazgeç. */
     fun cancel() { cancelled = true }
 
-    private fun onPath(c: String) = System.getenv("PATH").orEmpty().split(File.pathSeparator).any { File(it, c).canExecute() }
+    /** Windows'ta Chromium ailesi PATH'te olmaz: bilinen kurulum yerleri. */
+    private fun windowsChromes(): List<File> {
+        val roots = listOf("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA").mapNotNull { System.getenv(it) }
+        val rel = listOf(
+            "Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe",
+            "BraveSoftware/Brave-Browser/Application/brave.exe", "Vivaldi/Application/vivaldi.exe",
+            "Chromium/Application/chrome.exe", "Thorium/Application/thorium.exe",
+        )
+        return rel.flatMap { r -> roots.map { File(it, r) } }.filter { it.isFile }
+    }
 
-    fun browser(): String? = System.getenv("FLUX_BROWSER")?.takeIf { it.isNotBlank() } ?: chromes.firstOrNull { onPath(it) }
+    fun browser(): String? = System.getenv("FLUX_BROWSER")?.takeIf { it.isNotBlank() }
+        ?: if (Desktop.windows) windowsChromes().firstOrNull()?.absolutePath else chromes.firstOrNull { Desktop.find(it) != null }
 
-    /** Varsayılan tarayıcının .desktop adı (ör. zen.desktop). */
+    /** Varsayılan tarayıcının adı (Linux: .desktop adı, ör. zen.desktop; Windows: https ProgId'si, ör. FirefoxURL-…). */
     fun defaultBrowser(): String = runCatching {
-        val p = ProcessBuilder("xdg-settings", "get", "default-web-browser").redirectErrorStream(true).start()
-        p.inputStream.bufferedReader().readText().trim().also { p.waitFor(3, TimeUnit.SECONDS) }
+        val cmd = if (Desktop.windows) listOf(
+            "reg", "query", "HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice", "/v", "ProgId",
+        ) else listOf("xdg-settings", "get", "default-web-browser")
+        val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText().trim().also { p.waitFor(3, TimeUnit.SECONDS) }
+        if (Desktop.windows) Regex("ProgId\\s+REG_SZ\\s+(\\S+)").find(out)?.groupValues?.get(1).orEmpty() else out
     }.getOrDefault("")
 
+    /**
+     * Giriş varsayılan tarayıcıda mı yapılacak (çerezler Firefox ailesinin dosyasından okunur)?
+     * Varsayılan Firefox ailesindense ya da Chromium tabanlı hiçbir tarayıcı yoksa evet.
+     */
+    private fun useFirefox(def: String): Boolean {
+        if (firefoxDbs().isEmpty()) return false
+        return firefoxFamily.containsMatchIn(def) || browser() == null
+    }
+
+    private fun firefoxName(def: String): String {
+        val n = def.removeSuffix(".desktop")
+        if (!Desktop.windows && firefoxFamily.containsMatchIn(n)) return n
+        // Windows'ta ProgId okunaklı değil (FirefoxURL-F0DC…): profil klasöründen ad çıkar.
+        val root = firefoxDbs().firstOrNull()?.absolutePath.orEmpty()
+        return listOf("zen", "librewolf", "floorp", "waterfox", "firefox").firstOrNull { root.contains(it, true) } ?: "tarayıcı"
+    }
+
     /** Arayüzde göstermek için: giriş nerede açılacak. */
-    fun describe(): String = defaultBrowser().removeSuffix(".desktop").ifBlank { null }?.let {
-        if (firefoxFamily.containsMatchIn(it) && firefoxDbs().isNotEmpty()) it else browser()?.let { b -> File(b).name + " (ayrı pencere)" }
-    } ?: browser()?.let { File(it).name + " (ayrı pencere)" } ?: "yok"
+    fun describe(): String {
+        val def = defaultBrowser()
+        return if (useFirefox(def)) firefoxName(def) else browser()?.let { File(it).name.removeSuffix(".exe") + " (ayrı pencere)" } ?: "yok"
+    }
 
     data class Cookie(val name: String, val value: String, val domain: String)
 
@@ -125,7 +256,7 @@ object BrowserLogin {
         cancelled = false
         try {
             val def = defaultBrowser()
-            return if (firefoxFamily.containsMatchIn(def) && firefoxDbs().isNotEmpty()) {
+            return if (useFirefox(def)) {
                 inDefault(service, url, hosts, def, done)
             } else {
                 inWindow(service, url, done)
@@ -143,7 +274,7 @@ object BrowserLogin {
     fun <T> peek(service: String, url: String, hosts: List<String>, done: (List<Cookie>) -> T?): T? {
         if (busy != null) return null
         val def = defaultBrowser()
-        if (firefoxFamily.containsMatchIn(def)) {
+        if (useFirefox(def)) {
             for (db in firefoxDbs()) for (group in readFirefox(db, hosts)) done(group)?.let { return it }
             return null
         }
@@ -185,7 +316,12 @@ object BrowserLogin {
     private fun firefoxDbs(): List<File> {
         val home = File(System.getProperty("user.home"))
         val cfg = System.getenv("XDG_CONFIG_HOME")?.let { File(it) } ?: File(home, ".config")
-        val roots = listOf(
+        val appdata = System.getenv("APPDATA")?.takeIf { Desktop.windows }?.let { File(it) }
+        val roots = if (appdata != null) listOf(
+            // Windows: %APPDATA%\<tarayıcı>\Profiles\<profil>\cookies.sqlite
+            File(appdata, "zen"), File(appdata, "Mozilla/Firefox"), File(appdata, "librewolf"), File(appdata, "Floorp"),
+            File(appdata, "Waterfox"), File(appdata, "Mullvad/MullvadBrowser"),
+        ) else listOf(
             File(cfg, "zen"), File(home, ".zen"), File(cfg, "mozilla/firefox"), File(home, ".mozilla/firefox"),
             File(cfg, "librewolf"), File(home, ".librewolf"), File(cfg, "floorp"), File(home, ".floorp"),
             File(home, ".waterfox"), File(home, "snap/firefox/common/.mozilla/firefox"),
@@ -198,8 +334,8 @@ object BrowserLogin {
     }
 
     private fun <T> inDefault(service: String, url: String, hosts: List<String>, def: String, done: (List<Cookie>) -> T?): T? {
-        ProcessBuilder("xdg-open", url).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
-        Logbook.add("SYS", "$service girişi: ${def.removeSuffix(".desktop")} tarayıcısında açıldı")
+        Desktop.openUrl(url)
+        Logbook.add("SYS", "$service girişi: ${firefoxName(def)} tarayıcısında açıldı")
         val deadline = System.currentTimeMillis() + 15 * 60_000
         while (!cancelled && System.currentTimeMillis() < deadline) {
             for (db in firefoxDbs()) {
@@ -247,7 +383,7 @@ object BrowserLogin {
     private fun <T> inWindow(service: String, url: String, done: (List<Cookie>) -> T?): T? {
         val exe = browser() ?: throw IOException(
             "varsayılan tarayıcının çerezleri okunamıyor ve Chromium tabanlı bir tarayıcı da yok. " +
-                "Firefox/Zen'i varsayılan yap ya da chromium kur."
+                "Firefox/Zen'i varsayılan yap ya da Chromium tabanlı bir tarayıcı (Edge, Chrome, Brave) kur."
         )
         val profile = File(Platform.dataDir, "browser-$service").apply { mkdirs() }
         File(profile, "DevToolsActivePort").delete()

@@ -202,7 +202,7 @@ object Downloads {
                 Net.client.newCall(okhttp3.Request.Builder().url(s.thumb).header("User-Agent", Net.UA).build()).execute().use { r ->
                     val bytes = r.body?.bytes()
                     if (r.isSuccessful && bytes != null && bytes.isNotEmpty()) {
-                        val tmp = File(f.parentFile, f.name + ".tmp"); tmp.writeBytes(bytes); tmp.renameTo(f)
+                        val tmp = File(f.parentFile, f.name + ".tmp"); tmp.writeBytes(bytes); moveOver(tmp, f)
                     }
                 }
             }
@@ -219,7 +219,7 @@ object Downloads {
                 if (bytes.isEmpty()) return@use
                 val tmp = File(f.parentFile, f.name + ".tmp")
                 tmp.writeBytes(bytes)
-                tmp.renameTo(f)
+                moveOver(tmp, f)
                 return
             }
         } catch (_: Exception) { /* sıradakini dene */ }

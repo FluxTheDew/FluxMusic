@@ -18,8 +18,10 @@ import java.io.IOException
 import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
 import java.nio.ByteBuffer
+import java.nio.channels.AsynchronousFileChannel
 import java.nio.channels.Channels
 import java.nio.channels.SocketChannel
+import java.nio.file.StandardOpenOption
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -29,7 +31,7 @@ import java.util.concurrent.TimeUnit
  * Durum değerleri Media3 ile aynı: 1 boşta, 2 yükleniyor, 3 hazır, 4 bitti;
  * tekrar 0 kapalı, 1 tek şarkı, 2 tüm sıra.
  */
-class MpvPlayer(private val sock: File) : QueueHost {
+class MpvPlayer(private val ipcPath: String) : QueueHost {
     private val exec = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "player").apply { isDaemon = true } }
 
     // --- sadece player iş parçacığında ---
@@ -60,7 +62,8 @@ class MpvPlayer(private val sock: File) : QueueHost {
     val suggestions = Suggestions(this)
 
     private lateinit var proc: Process
-    private lateinit var ch: SocketChannel
+    private lateinit var ipc: Ipc
+    private val pidFile get() = File(Platform.dataDir, "mpv.pid")
     private val queueFile get() = File(Platform.dataDir, "queue.json")
 
     // --- QueueHost (öneri motoru) ---
@@ -86,7 +89,20 @@ class MpvPlayer(private val sock: File) : QueueHost {
      * fluxtube-mpv-<çekirdek pid>.sock; o pid artık yaşamıyorsa mpv yetimdir.
      */
     private fun killOrphans() = runCatching {
-        val rx = Regex("""--input-ipc-server=.*fluxtube-mpv-(\d+)\.sock""")
+        // Windows başka süreçlerin komut satırını vermiyor: son açtığımız mpv'nin pid'i dosyada.
+        runCatching {
+            val (pid, started) = pidFile.readText().trim().split(' ').let { it[0].toLong() to it.getOrElse(1) { "" } }
+            ProcessHandle.of(pid).ifPresent { ph ->
+                val exe = ph.info().command().orElse("").replace('\\', '/').substringAfterLast('/').lowercase()
+                val same = ph.info().startInstant().map { it.toEpochMilli().toString() }.orElse("") == started
+                if (ph.isAlive && same && exe.startsWith("mpv")) {
+                    ph.destroy()
+                    Logbook.add("SYS", "eski oturumdan kalan mpv kapatıldı (pid $pid)")
+                }
+            }
+            pidFile.delete()
+        }
+        val rx = Regex("""--input-ipc-server=.*fluxtube-mpv-(\d+)""")
         ProcessHandle.allProcesses().forEach { ph ->
             val args = ph.info().arguments().orElse(null) ?: return@forEach
             val owner = args.firstNotNullOfOrNull { rx.find(it)?.groupValues?.get(1)?.toLongOrNull() } ?: return@forEach
@@ -97,29 +113,49 @@ class MpvPlayer(private val sock: File) : QueueHost {
         }
     }
 
-    fun start() {
-        killOrphans()
-        sock.delete()
-        // FLUX_MPV_ARGS: ek mpv ayarları (ör. ses kartı olmayan test makinesinde --ao=null).
-        val extra = System.getenv("FLUX_MPV_ARGS")?.split(' ')?.filter { it.isNotBlank() } ?: emptyList()
-        proc = ProcessBuilder(
-            listOf(
-                "mpv", "--idle=yes", "--no-video", "--no-terminal", "--ytdl=no", "--no-config",
-                "--input-ipc-server=${sock.absolutePath}",
-                // Ses için büyük önbellek gereksiz (varsayılan 150 MB'a kadar büyüyordu).
-                "--demuxer-max-bytes=16MiB", "--demuxer-max-back-bytes=4MiB",
-                "--user-agent=${Net.UA}",
-                "--http-header-fields=Origin: https://www.youtube.com,Referer: https://www.youtube.com/",
-            ) + extra,
-        ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+    /** mpv'yi aç ve IPC'ye bağlan; açılamazsa null (ör. bu sürümde olmayan bir ayar verildiyse). */
+    private fun launch(exe: String, more: List<String>): Ipc? {
+        if (!Desktop.windows) File(ipcPath).delete()
+        proc = try {
+            ProcessBuilder(
+                listOf(
+                    exe, "--idle=yes", "--no-video", "--no-terminal", "--ytdl=no", "--no-config",
+                    "--input-ipc-server=$ipcPath",
+                    // Ses için büyük önbellek gereksiz (varsayılan 150 MB'a kadar büyüyordu).
+                    "--demuxer-max-bytes=16MiB", "--demuxer-max-back-bytes=4MiB",
+                    "--user-agent=${Net.UA}",
+                    "--http-header-fields=Origin: https://www.youtube.com,Referer: https://www.youtube.com/",
+                ) + more,
+            ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+        } catch (e: IOException) {
+            throw IOException("mpv açılamadı (kurulu mu?): ${e.message}")
+        }
         val until = System.currentTimeMillis() + 10_000
-        while (!sock.exists()) {
-            if (!proc.isAlive) throw IOException("mpv açılamadı (kurulu mu?)")
-            if (System.currentTimeMillis() > until) throw IOException("mpv yanıt vermiyor")
+        while (true) {
+            if (!proc.isAlive) return null
+            runCatching { if (Desktop.windows) PipeIpc(ipcPath) else if (File(ipcPath).exists()) SocketIpc(ipcPath) else null }
+                .getOrNull()?.let { return it }
+            if (System.currentTimeMillis() > until) { proc.destroy(); throw IOException("mpv yanıt vermiyor") }
             Thread.sleep(50)
         }
-        ch = SocketChannel.open(StandardProtocolFamily.UNIX)
-        ch.connect(UnixDomainSocketAddress.of(sock.toPath()))
+    }
+
+    fun start() {
+        killOrphans()
+        val exe = Desktop.tool("mpv") ?: throw IOException(
+            if (Desktop.windows) "mpv bulunamadı. Kur: winget install mpv-player.mpv-CI.MSVC" else "mpv bulunamadı (kurulu mu?)",
+        )
+        // FLUX_MPV_ARGS: ek mpv ayarları (ör. ses kartı olmayan test makinesinde --ao=null).
+        val extra = System.getenv("FLUX_MPV_ARGS")?.split(' ')?.filter { it.isNotBlank() } ?: emptyList()
+        // Windows'ta mpv kendini sistem medya denetimlerine yazmasın: onları pencere (arayüz) yönetiyor,
+        // yoksa klavyedeki medya tuşları sırayı atlayıp doğrudan mpv'ye giderdi. Eski mpv'de bu ayar yok.
+        val own = if (Desktop.windows) listOf("--media-controls=no") else emptyList()
+        ipc = launch(exe, own + extra) ?: (if (own.isNotEmpty()) launch(exe, extra) else null)
+            ?: throw IOException("mpv açılamadı ($exe)")
+        runCatching {
+            val started = proc.toHandle().info().startInstant().map { it.toEpochMilli().toString() }.orElse("")
+            pidFile.writeText("${proc.pid()} $started")
+        }
         Thread(::readLoop, "mpv-events").apply { isDaemon = true }.start()
         send("observe_property", 1, "pause")
         send("observe_property", 2, "time-pos")
@@ -138,7 +174,9 @@ class MpvPlayer(private val sock: File) : QueueHost {
         runCatching { send("quit") }
         runCatching { proc.waitFor(2, TimeUnit.SECONDS) }
         if (::proc.isInitialized && proc.isAlive) proc.destroy()
-        sock.delete()
+        if (::ipc.isInitialized) runCatching { ipc.close() }
+        if (!Desktop.windows) File(ipcPath).delete()
+        pidFile.delete()
     }
 
     // --- mpv IPC ---
@@ -146,12 +184,11 @@ class MpvPlayer(private val sock: File) : QueueHost {
     @Synchronized
     private fun send(vararg cmd: Any) {
         val line = JSONObject().put("command", JSONArray(cmd.toList())).toString() + "\n"
-        val buf = ByteBuffer.wrap(line.toByteArray())
-        while (buf.hasRemaining()) ch.write(buf)
+        ipc.write(line.toByteArray())
     }
 
     private fun readLoop() {
-        val r = Channels.newReader(ch, Charsets.UTF_8).buffered()
+        val r = ipc.input().bufferedReader(Charsets.UTF_8)
         while (true) {
             val line = runCatching { r.readLine() }.getOrNull() ?: break
             val o = runCatching { JSONObject(line) }.getOrNull() ?: continue
@@ -407,7 +444,7 @@ class MpvPlayer(private val sock: File) : QueueHost {
         runCatching {
             val tmp = File(queueFile.parentFile, "queue.json.tmp")
             tmp.writeText(o.toString())
-            tmp.renameTo(queueFile)
+            com.flux.music.moveOver(tmp, queueFile)
         }
     }
 
@@ -428,4 +465,47 @@ class MpvPlayer(private val sock: File) : QueueHost {
         qrev++
         Logbook.add("SYS", "sıra geri yüklendi: ${items.size} şarkı")
     }
+}
+
+/** mpv JSON IPC bağlantısı: Linux'ta Unix soketi, Windows'ta adlandırılmış kanal. */
+private interface Ipc {
+    fun write(bytes: ByteArray)
+    fun input(): java.io.InputStream
+    fun close()
+}
+
+private class SocketIpc(path: String) : Ipc {
+    private val ch = SocketChannel.open(StandardProtocolFamily.UNIX).apply { connect(UnixDomainSocketAddress.of(path)) }
+    override fun write(bytes: ByteArray) {
+        val buf = ByteBuffer.wrap(bytes)
+        while (buf.hasRemaining()) ch.write(buf)
+    }
+    override fun input(): java.io.InputStream = Channels.newInputStream(ch)
+    override fun close() = ch.close()
+}
+
+/**
+ * Windows adlandırılmış kanalı. Düz dosya gibi açılırsa okuma beklerken yazma da kilitlenir
+ * (şarkı duraklatılmışken mpv hiçbir şey göndermez, komutlar takılır); bu yüzden kanal
+ * eşzamansız (overlapped) açılır: okuma ve yazma birbirini beklemez.
+ */
+private class PipeIpc(path: String) : Ipc {
+    private val ch = AsynchronousFileChannel.open(java.nio.file.Paths.get(path), StandardOpenOption.READ, StandardOpenOption.WRITE)
+    override fun write(bytes: ByteArray) {
+        val buf = ByteBuffer.wrap(bytes)
+        while (buf.hasRemaining()) ch.write(buf, 0).get()
+    }
+    override fun input(): java.io.InputStream = object : java.io.InputStream() {
+        private val one = ByteArray(1)
+        override fun read(): Int = if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xff
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            return try {
+                ch.read(ByteBuffer.wrap(b, off, len), 0).get().let { if (it <= 0) -1 else it }
+            } catch (e: Exception) {
+                -1 // kanal kapandı (mpv çıktı)
+            }
+        }
+    }
+    override fun close() = ch.close()
 }

@@ -1,4 +1,4 @@
-// Masaüstü (Linux) uygulamasının JVM tarafı. Android derlemesinden bağımsız;
+// Masaüstü (Linux, Windows) uygulamasının JVM tarafı. Android derlemesinden bağımsız;
 // ortak kod ../core'dan gelir, arayüz ../app/src/main/assets/web'den.
 pluginManagement {
     repositories {

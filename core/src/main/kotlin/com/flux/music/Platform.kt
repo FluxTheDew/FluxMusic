@@ -50,6 +50,20 @@ class FileStore(private val file: File) : KeyValue {
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, file.name + ".tmp")
         tmp.writeText(data.toString())
-        tmp.renameTo(file)
+        moveOver(tmp, file)
+    }
+}
+
+/**
+ * Geçici dosyayı hedefin yerine koy. Windows'ta File.renameTo var olan dosyanın üstüne
+ * yazamaz (sessizce false döner); kayıtlar ilk yazmadan sonra hiç güncellenmezdi.
+ */
+fun moveOver(tmp: File, dest: File): Boolean {
+    if (tmp.renameTo(dest)) return true
+    return try {
+        java.nio.file.Files.move(tmp.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        true
+    } catch (e: Exception) {
+        dest.delete() && tmp.renameTo(dest)
     }
 }

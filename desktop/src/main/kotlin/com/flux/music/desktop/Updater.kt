@@ -9,13 +9,16 @@ import java.io.IOException
 import kotlin.concurrent.thread
 
 /*
- * Masaüstü güncelleme: GitHub Releases'taki son sürümde FluxTube-Music-linux.tar.gz varsa
- * indirir, kurulu klasörün (lib/, bin/, web/, share/) üstüne açar ve çekirdeği 42 koduyla
- * kapatır; pencere başlatıcı bunu görüp yenisini açar. Kitaplık ayrı klasörde, dokunulmaz.
+ * Masaüstü güncelleme: GitHub Releases'taki son sürümde bu sistemin paketi varsa indirir ve
+ * çekirdeği 42 koduyla kapatır; pencere başlatıcı bunu görüp yenisini açar. Kitaplık ayrı
+ * klasörde, dokunulmaz.
+ * - Linux (FluxTube-Music-linux.tar.gz): kurulu klasörün (lib/, bin/, web/, share/) üstüne açılır.
+ * - Windows (FluxTube-Music-windows.zip): çalışan dosyaların üstüne yazılamadığı için paket
+ *   kurulu klasördeki update-new/ içine açılır; çekirdek kapanınca FluxMusic.exe yerine taşır.
  */
 object Updater {
     private const val API = "https://api.github.com/repos/FluxTheDew/FluxtubeMusic/releases/latest"
-    private const val ASSET = "FluxTube-Music-linux.tar.gz"
+    private val ASSET = if (Desktop.windows) "FluxTube-Music-windows.zip" else "FluxTube-Music-linux.tar.gz"
     const val RESTART = 42
 
     @Volatile var phase = "idle" // idle | checking | latest | available | downloading | installing | ready | error
@@ -27,10 +30,12 @@ object Updater {
 
     lateinit var current: String
 
-    /** Kurulu klasör (…/lib/x.jar'ın iki üstü); geliştirme sırasında (build/classes) null. */
-    private val home: File? get() = runCatching {
-        File(Updater::class.java.protectionDomain.codeSource.location.toURI()).takeIf { it.isFile && it.parentFile.name == "lib" }?.parentFile?.parentFile
-    }.getOrNull()
+    private val home: File? get() = Desktop.home
+
+    /** Kurulu klasöre yazılabiliyor mu (Windows'ta File.canWrite klasörler için hep true döner: dene). */
+    private fun writable(dir: File): Boolean = if (!Desktop.windows) dir.canWrite() else runCatching {
+        File(dir, ".flux-write-test").run { writeText("x"); delete() }
+    }.getOrDefault(false)
 
     fun newer(tag: String, cur: String): Boolean {
         if (cur == "dev") return false
@@ -45,7 +50,7 @@ object Updater {
 
     fun json(): JSONObject = JSONObject().put("phase", phase).put("current", current).put("latest", latest)
         .put("notes", notes).put("progress", progress).put("error", error ?: JSONObject.NULL)
-        .put("canInstall", home?.canWrite() == true)
+        .put("canInstall", home?.let { writable(it) } == true)
 
     fun check() {
         if (phase in setOf("checking", "downloading", "installing", "ready")) return
@@ -74,7 +79,7 @@ object Updater {
     fun install() {
         if (phase != "available" && phase != "error") return
         val dir = home
-        if (dir == null || !dir.canWrite()) { error = "kurulu klasöre yazılamıyor; yeni sürümü elle indir"; phase = "error"; return }
+        if (dir == null || !writable(dir)) { error = "kurulu klasöre yazılamıyor; yeni sürümü elle indir"; phase = "error"; return }
         if (url.isEmpty()) return check()
         phase = "downloading"; progress = 0.0; error = null
         thread(isDaemon = true, name = "update-install") {
@@ -96,7 +101,7 @@ object Updater {
                     }
                 }
                 phase = "installing"
-                apply(tar, dir)
+                if (Desktop.windows) stage(tar, dir) else apply(tar, dir)
                 phase = "ready"
                 Logbook.add("SYS", "güncelleme $latest kuruldu ▸ yeniden başlatılıyor")
             } catch (e: Exception) {
@@ -122,6 +127,29 @@ object Updater {
             File(dir, "install.sh").setExecutable(true)
         } finally {
             x.deleteRecursively()
+        }
+    }
+
+    /** Windows: zip'i kurulu klasördeki update-new/ içine aç; yerine taşımayı FluxMusic.exe yapar. */
+    fun stage(zip: File, dir: File) {
+        val stage = File(dir, "update-new")
+        stage.deleteRecursively()
+        val base = stage.canonicalPath + File.separator
+        java.util.zip.ZipFile(zip).use { z ->
+            for (e in z.entries()) {
+                // Paket tek bir üst klasörle gelir (FluxMusic/…): onu at.
+                val rel = e.name.replace('\\', '/').substringAfter('/', "")
+                if (rel.isEmpty()) continue
+                val out = File(stage, rel)
+                if (!out.canonicalPath.startsWith(base)) throw IOException("paket bozuk: ${e.name}")
+                if (e.isDirectory) { out.mkdirs(); continue }
+                out.parentFile.mkdirs()
+                z.getInputStream(e).use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+            }
+        }
+        if (!File(stage, "lib").isDirectory || !File(stage, "FluxMusic.exe").isFile) {
+            stage.deleteRecursively()
+            throw IOException("paket bozuk")
         }
     }
 

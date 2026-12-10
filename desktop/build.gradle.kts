@@ -35,6 +35,7 @@ tasks.jar {
 }
 
 // Linux paketi: çekirdek + arayüz + pencere başlatıcı + .desktop + kurulum betiği.
+// (Windows paketi: windows/package.ps1 — FluxMusic.exe + küçültülmüş Java + mpv.)
 distributions {
     main {
         contents {
