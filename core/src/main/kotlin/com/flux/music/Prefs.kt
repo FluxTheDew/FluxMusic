@@ -17,8 +17,7 @@ object Prefs {
         "localDir" to "",         // masaüstü: yerel müzik klasörü (boşsa ~/Music)
         "volume" to "100",        // masaüstü: ses düzeyi (mpv, 0–130)
         "mode" to "yt",           // masaüstü: arayüz modu yt | sc
-        "proxy" to "",            // SoundCloud istekleri için vekil sunucu (ülke engeli): http://host:port, socks5://host:port
-        "scNet" to "direct",      // SoundCloud ağ yolu: direct | tor
+        "startMode" to "last",    // masaüstü: açılışta last (en son kullanılan) | yt | sc
     )
 
     fun init() {

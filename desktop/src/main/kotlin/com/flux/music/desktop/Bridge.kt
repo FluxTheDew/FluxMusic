@@ -4,7 +4,9 @@ import com.flux.music.Downloads
 import com.flux.music.Library
 import com.flux.music.Logbook
 import com.flux.music.Net
+import com.flux.music.Platform
 import com.flux.music.Prefs
+import com.flux.music.Remote
 import com.flux.music.Sc
 import com.flux.music.Song
 import com.flux.music.Yt
@@ -27,7 +29,7 @@ class Bridge(private val player: MpvPlayer, private val version: String) {
         "search", "searchAll", "importLink", "openList", "openYt", "home", "similar", "artist",
         "syncAccount", "syncList", "scanLocal",
         "login", "scLogin", "scSync", "pickDlDir", "pickLocalDir",
-        "scTrack", "scComments", "scWave", "scLike", "scComment", "scFeed",
+        "scTrack", "scListCard", "scMore", "scLibrary", "scFollow", "scComments", "scWave", "scLike", "scComment", "scFeed",
     )
 
     /** Oynatıcı iş parçacığında çalıştır ve sonucu bekle. */
@@ -58,11 +60,15 @@ class Bridge(private val player: MpvPlayer, private val version: String) {
                     Logbook.add("SYS", "liste API'den açılamadı (${e.message}), NewPipe deneniyor")
                     Yt.playlist("https://www.youtube.com/playlist?list=${s(1)}")
                 }
-                "home" -> if (s(1) == "sc") Sc.home() else YtAccount.home()
+                "home" -> if (s(1) == "sc") Sc.home() else YtAccount.home(s(2).ifEmpty { null })
                 "similar" -> YtAccount.similar(s(1))
                 "artist" -> if (s(1).startsWith("sc:")) Sc.artist(s(1).removePrefix("sc:")) else YtAccount.artist(s(1))
                 "scTrack" -> Sc.track(s(1).removePrefix("sc:"))
                 "scFeed" -> Sc.feed(60)
+                "scLibrary" -> Sc.library()
+                "scMore" -> Sc.more(s(1))
+                "scListCard" -> Sc.listCard(s(1).removePrefix("sc:"))
+                "scFollow" -> { Sc.follow(s(1).removePrefix("sc:"), s(2) == "true"); JSONObject().put("ok", true) }
                 "scComments" -> Sc.comments(s(1).removePrefix("sc:"))
                 "scWave" -> Sc.waveform(s(1))
                 "scLike" -> { Sc.like(s(1).removePrefix("sc:"), a.optBoolean(2)); JSONObject().put("liked", a.optBoolean(2)) }
@@ -131,12 +137,12 @@ class Bridge(private val player: MpvPlayer, private val version: String) {
             "clearUpcoming" -> { onPlayer { player.clearUpcoming() }; void }
             "clearQueue" -> { onPlayer { player.clear() }; void }
             "shuffleUpcoming" -> { onPlayer { player.shuffleUpcoming() }; void }
-            "saveQueue" -> str(Library.createPlaylist(s(0), player.queueIds))
+            "saveQueue" -> str(Library.createPlaylist(s(0), player.queueIds).also { Remote.created(it, Prefs.get("mode")) })
 
             // kitaplık
             "library" -> str(songsJson(Library.all().sortedByDescending { it.addedAt }))
             "remember" -> num(parseSongs(s(0)).size)
-            "like" -> { Library.setLiked(s(0), a.optBoolean(1)); void }
+            "like" -> { Library.setLiked(s(0), a.optBoolean(1)); Remote.like(s(0), a.optBoolean(1)); void }
             "deleteDownload" -> { Library.deleteDownload(s(0)); void }
             "forget" -> { Library.forget(s(0)); void }
             "stats" -> str(Library.all().let { all ->
@@ -166,22 +172,29 @@ class Bridge(private val player: MpvPlayer, private val version: String) {
             "createPlaylist" -> {
                 val ids = parseSongs(s(1)).map { it.id }
                 autoDownload(ids)
-                str(Library.createPlaylist(s(0), ids))
+                val pid = Library.createPlaylist(s(0), ids)
+                Remote.created(pid, Prefs.get("mode"))
+                str(pid)
             }
             "addToPlaylist" -> {
                 val ids = parseSongs(s(1)).map { it.id }
                 autoDownload(ids)
                 Library.editPlaylist(s(0)) { p -> p.copy(songs = (p.songs + ids).toMutableList()) }
+                Remote.added(s(0), ids)
                 num(ids.size)
             }
-            "plRemove" -> { Library.editPlaylist(s(0)) { p -> if (n(1) in p.songs.indices) p.songs.removeAt(n(1)); p }; void }
+            "plRemove" -> {
+                var gone: String? = null
+                Library.editPlaylist(s(0)) { p -> if (n(1) in p.songs.indices) gone = p.songs.removeAt(n(1)); p }
+                gone?.let { Remote.removed(s(0), it) }; void
+            }
             "plMove" -> {
                 Library.editPlaylist(s(0)) { p ->
                     if (n(1) in p.songs.indices && n(2) in p.songs.indices) p.songs.add(n(2), p.songs.removeAt(n(1))); p
-                }; void
+                }; Remote.moved(s(0)); void
             }
-            "plRename" -> { Library.editPlaylist(s(0)) { p -> p.copy(name = s(1)) }; void }
-            "plDelete" -> { Library.editPlaylist(s(0)) { null }; void }
+            "plRename" -> { Library.editPlaylist(s(0)) { p -> p.copy(name = s(1)) }; Remote.renamed(s(0), s(1)); void }
+            "plDelete" -> { Remote.deleting(s(0)); Library.editPlaylist(s(0)) { null }; void }
             "removeCover" -> { Library.coverFile(s(0)).delete(); Library.bump(); void }
             "pickCover" -> {
                 val pid = s(0)
@@ -230,7 +243,9 @@ class Bridge(private val player: MpvPlayer, private val version: String) {
             "setPref" -> { Prefs.set(s(0), s(1)); void }
 
             // güncelleme (masaüstünde şimdilik yok)
-            "checkUpdate", "installUpdate" -> { notYet("uygulama içi güncelleme"); void }
+            "checkUpdate" -> { Updater.check(); void }
+            "installUpdate" -> { Updater.install(); void }
+            "restartApp" -> { Updater.restart(); void }
 
             // teşhis, olaylar
             "boot" -> { Logbook.add("SYS", "arayüz: ${s(0)}"); void }
@@ -260,20 +275,29 @@ class Bridge(private val player: MpvPlayer, private val version: String) {
             .put("scSyncing", Sc.syncing)
             .put("srev", player.suggestions.rev)
             .put("syncing", YtAccount.syncing)
-            .put("update", JSONObject().put("phase", "idle").put("current", version).put("latest", "")
-                .put("notes", "").put("progress", 0).put("error", JSONObject.NULL))
+            .put("update", Updater.json())
             .toString()
     }
 
     /** YouTube: Google girişi → youtube.com'a dönünce SAPISID çerezi gelir. */
+    private val ytHosts = listOf("youtube.com", "music.youtube.com")
+
+    /** Çerezlerden YouTube oturum çerezi (SAPISID yoksa null). */
+    private fun ytCookie(cookies: List<BrowserLogin.Cookie>): String? {
+        val yt = cookies.filter { it.domain.trimStart('.').let { d -> d == "youtube.com" || d == "music.youtube.com" } }
+        return if (yt.none { (it.name == "SAPISID" || it.name == "__Secure-3PAPISID") && it.value.isNotEmpty() }) null
+        else yt.sortedBy { it.domain.length }.associateBy { it.name }.values.joinToString("; ") { "${it.name}=${it.value}" }
+    }
+
+    init {
+        Updater.current = version
+        Platform.freshYtCookie = { BrowserLogin.peek("youtube", "https://music.youtube.com/", ytHosts, ::ytCookie) }
+    }
+
     private fun loginYt(): Boolean {
         val url = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true" +
             "&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F"
-        val cookie = BrowserLogin.run("youtube", url, listOf("youtube.com", "music.youtube.com")) { cookies ->
-            val yt = cookies.filter { it.domain.trimStart('.').let { d -> d == "youtube.com" || d == "music.youtube.com" } }
-            if (yt.none { (it.name == "SAPISID" || it.name == "__Secure-3PAPISID") && it.value.isNotEmpty() }) null
-            else yt.sortedBy { it.domain.length }.associateBy { it.name }.values.joinToString("; ") { "${it.name}=${it.value}" }
-        } ?: return false
+        val cookie = BrowserLogin.run("youtube", url, ytHosts, ::ytCookie) ?: return false
         YtAccount.save(cookie)
         runCatching { YtAccount.fetchInfo() }.onFailure { Logbook.add("ERR", "YouTube profili alınamadı: ${it.message}") }
         return true

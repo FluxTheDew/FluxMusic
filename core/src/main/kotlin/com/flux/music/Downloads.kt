@@ -95,24 +95,28 @@ object Downloads {
             if (Prefs.get("dlWifiOnly") == "true" && !Net.unmetered()) throw IOException("Wi-Fi bekleniyor")
             val base = fileBase(s)
             val dest: File
-            if (s.isSc) {
-                val st = Sc.stream(s.scId)
+            // SoundCloud'da burada tam inmeyen parça: aynı şarkı YouTube'dan.
+            // HLS'yi dosyaya indirecek araç yoksa (Android) o da YouTube'dan.
+            val scSt = if (s.isSc) try { Sc.stream(s.scId).takeIf { !it.hls || Platform.downloadHls != null } } catch (e: Sc.Limited) { null } else null
+            if (scSt != null) {
+                val st = scSt
                 dest = File(Library.musicDir, "$base.${st.suffix}")
                 val part = File(Library.musicDir, "$base.${st.suffix}.part")
                 if (st.hls) {
                     val hls = Platform.downloadHls ?: throw IOException("bu parça sadece HLS akışı veriyor (ffmpeg gerekli)")
                     part.delete()
                     hls(st.url, part)
-                } else fetch(st.url, part, job, Net.viaProxy())
+                } else fetch(st.url, part, job)
                 dest.delete()
                 if (!part.renameTo(dest)) throw IOException("dosya taşınamadı")
                 Logbook.add("DL", "${s.title} ▸ indirildi (${dest.length() / 1024} KB, SoundCloud)")
             } else {
+                val vid = if (s.isSc) ScYt.videoFor(s) else s.videoId
                 val pick = try {
-                    Yt.audio(s.videoId)
+                    Yt.audio(vid)
                 } catch (e: Exception) {
-                    Yt.forget(s.videoId)
-                    Yt.audio(s.videoId)
+                    Yt.forget(vid)
+                    Yt.audio(vid)
                 }
                 dest = File(Library.musicDir, "$base.${pick.suffix}")
                 val part = File(Library.musicDir, "$base.${pick.suffix}.part")

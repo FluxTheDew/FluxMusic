@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class CoreTest {
     @Test
@@ -25,5 +26,25 @@ class CoreTest {
         assertNull(again.get("tap"))
         again.clear()
         assertNull(FileStore(f).get("radio"))
+    }
+
+    /** Güncelleme paketi kurulu klasörün üstüne açılınca eski jar kalmamalı, başlatıcılar çalıştırılabilir olmalı. */
+    @Test
+    fun updatePackageApplies() {
+        val tar = File("build/distributions/FluxTube-Music-linux.tar.gz")
+        if (!tar.isFile) return // distTar çalışmadıysa atla
+        val dir = kotlin.io.path.createTempDirectory("flux-home").toFile()
+        try {
+            File(dir, "lib").mkdirs(); File(dir, "lib/old-0.1.1.jar").writeText("x")
+            File(dir, "keep.txt").writeText("k")
+            com.flux.music.desktop.Updater.apply(tar, dir)
+            assertTrue(!File(dir, "lib/old-0.1.1.jar").exists())
+            assertTrue(File(dir, "lib").list()!!.any { it.startsWith("fluxtube-desktop") })
+            assertTrue(File(dir, "bin/fluxtube-music").canExecute() && File(dir, "bin/fluxtube-desktop").canExecute())
+            assertTrue(File(dir, "web/index.html").isFile && File(dir, "keep.txt").isFile)
+            assertTrue(com.flux.music.desktop.Updater.newer("v0.1.12", "0.1.9") && !com.flux.music.desktop.Updater.newer("v0.1.12", "dev"))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

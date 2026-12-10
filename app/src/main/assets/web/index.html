@@ -5,11 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
   <title>FluxTube Music</title>
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="bg.css" />
+  <link rel="icon" href="char/face.png" />
 </head>
 <body>
   <div class="app">
     <header class="topbar">
-      <div class="modesw only-desktop" id="modesw" role="tablist" aria-label="mod">
+      <div class="modesw" id="modesw" role="tablist" aria-label="mod">
         <button type="button" role="tab" data-mode="yt" title="YouTube Music"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="5.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 9.4v5.2l4.4-2.6z" fill="currentColor"/></svg></button>
         <button type="button" role="tab" data-mode="sc" title="SoundCloud"><svg viewBox="0 0 34 16" aria-hidden="true"><g fill="currentColor"><rect x="0" y="9" width="1.6" height="6"/><rect x="2.6" y="7" width="1.6" height="8"/><rect x="5.2" y="5" width="1.6" height="10"/><rect x="7.8" y="6" width="1.6" height="9"/><rect x="10.4" y="3" width="1.6" height="12"/><path d="M13 15V3.2A6.6 6.6 0 0 1 25.4 5.6 4.7 4.7 0 1 1 29 15z"/></g></svg></button>
       </div>
@@ -101,6 +103,18 @@
         </div>
         <div class="sec" id="lib-sec"></div>
         <div class="list" id="lib-list"></div>
+        <!-- masaüstü SoundCloud modu: soundcloud.com kitaplığı gibi -->
+        <div class="sclib only-desktop" id="sclib" hidden>
+          <nav class="sclib-tabs" id="sclib-tabs">
+            <button type="button" data-t="overview">Genel bakış</button>
+            <button type="button" data-t="likes">Beğeniler</button>
+            <button type="button" data-t="playlists">Listeler</button>
+            <button type="button" data-t="albums">Albümler</button>
+            <button type="button" data-t="following">Takip edilenler</button>
+            <button type="button" data-t="history">Geçmiş</button>
+          </nav>
+          <div class="sclib-body" id="sclib-body"></div>
+        </div>
       </div>
     </section>
 
@@ -157,7 +171,6 @@
               <div class="sc-head">
                 <h1 id="sc-title">—</h1>
                 <div class="sc-meta"><button type="button" class="sc-user-link" id="sc-artist">—</button><span id="sc-tsub"></span></div>
-                <div class="sc-lim mono" id="sc-lim" hidden></div>
               </div>
             </div>
             <div class="sc-wave" id="sc-wave">
@@ -282,11 +295,11 @@
           </div>
         </div>
 
-        <div class="panel sp only-desktop" data-sp="acct" hidden id="sc-panel">
+        <div class="panel sp" data-sp="acct" hidden id="sc-panel">
           <div class="panel-head"><h2>SOUNDCLOUD</h2><div class="right"><span class="badge" id="sc-badge">GİRİŞ YOK</span></div></div>
           <div id="sc-out">
             <p class="panel-desc">SoundCloud hesabınla giriş yap: beğendiğin parçalar ve kitaplığındaki listeler buraya gelsin, indirip internetsiz dinle.
-              Giriş SoundCloud'un kendi sayfasında, varsayılan tarayıcında olur (orada girişliysen hemen bağlanır); şifren uygulamaya gelmez.</p>
+              Giriş SoundCloud'un kendi sayfasında olur<span class="only-desktop">, varsayılan tarayıcında (orada girişliysen hemen bağlanır)</span>; şifren uygulamaya gelmez.</p>
             <button class="btn btn-solid" type="button" id="sc-login">GİRİŞ YAP</button>
           </div>
           <div id="sc-in" hidden>
@@ -301,18 +314,19 @@
             </div>
             <p class="note" style="margin-top:.8rem">Eşitleme beğenilenleri ve SoundCloud listelerini KİTAPLIK → LİSTELER'e getirir (tekrar eşitleyince günceller, kopyalamaz).</p>
           </div>
-          <div class="opt col sc-proxy">
-            <div class="head"><div class="n">Ağ yolu (ülke engeli)</div></div>
-            <div class="d" style="margin-top:-.35rem">Bazı parçalar Türkiye'de engelli. Tor ağını seçersen tüm SoundCloud istekleri ve akışlar Tor üzerinden gider, engeli aşar. Bilgisayarında Tor servisi çalışıyor olmalı (<span class="mono">127.0.0.1:9050</span>).</div>
-            <div class="seg" data-pref="scNet">
-              <button data-v="direct" class="btn">NORMAL</button>
-              <button data-v="tor" class="btn">TOR AĞINDAN</button>
-            </div>
-          </div>
         </div>
 
         <div class="panel sp" data-sp="play" hidden>
           <div class="panel-head"><h2>ÇALMA</h2></div>
+          <div class="opt col" id="opt-start">
+            <div class="head"><div class="n">Açılışta</div></div>
+            <div class="d" style="margin-top:-.35rem">Program açılınca hangi uygulama gelsin.</div>
+            <div class="seg" data-pref="startMode">
+              <button type="button" data-v="last">EN SON KULLANILAN</button>
+              <button type="button" data-v="yt">YOUTUBE MUSIC</button>
+              <button type="button" data-v="sc">SOUNDCLOUD</button>
+            </div>
+          </div>
           <div class="opt col">
             <div class="head"><div class="n">Şarkıya dokununca</div></div>
             <div class="d" style="margin-top:-.35rem">Hiçbiri mevcut sırayı silmez. ⋯ menüsünden her zaman diğerleri de seçilebilir.</div>

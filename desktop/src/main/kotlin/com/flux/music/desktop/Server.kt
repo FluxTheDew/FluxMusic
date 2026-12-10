@@ -79,7 +79,9 @@ class Server(private val webDir: File, private val bridge: Bridge, port: Int) {
             // Köprü (window.FM) app.js'ten önce yüklensin; anahtar sayfaya gömülü.
             val html = bytes.toString(Charsets.UTF_8).replace(
                 "<script src=\"app.js\"></script>",
-                "<script>window.FM_TOKEN=\"$token\";window.FM_ART=\"/art/\";window.FM_DESKTOP=true;</script>" +
+                "<script>window.FM_TOKEN=\"$token\";window.FM_ART=\"/art/\";" +
+                    // Geliştirme: ?mobile=1 ile arayüz telefondaki gibi açılır (Android arayüzünü denemek için).
+                    (if (ex.requestURI.rawQuery.orEmpty().contains("mobile=1")) "" else "window.FM_DESKTOP=true;") + "</script>" +
                     "<script src=\"fm-shim.js\"></script>\n  <script src=\"app.js\"></script>",
             )
             check(html.contains("fm-shim.js")) { "index.html'de app.js betiği bulunamadı" }

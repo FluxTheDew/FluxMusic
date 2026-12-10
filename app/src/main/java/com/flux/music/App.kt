@@ -5,10 +5,11 @@ import android.app.Application
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
-        Prefs.init(this)
-        Library.init(this)
-        Downloads.init(this)
-        YtAccount.init(this)
+        AndroidPlatform.init(this)
+        Prefs.init()
+        Library.init(filesDir)
+        YtAccount.init()
+        Sc.init()
         Yt.init()
     }
 }

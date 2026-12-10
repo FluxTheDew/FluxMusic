@@ -22,6 +22,8 @@ object Platform {
     var store: (String) -> KeyValue = { name -> FileStore(File(dataDir, "$name.json")) }
     /** Hesaptan çıkınca (Android: WebView çerezlerini sil). */
     var onLogout: () -> Unit = {}
+    /** YouTube oturum çerezini tarayıcıdan sessizce tazele (yeni çerez ya da null). Masaüstü doldurur. */
+    var freshYtCookie: (() -> String?)? = null
     /** İndirme başladı (Android: ön plan servisi). */
     var onDownloadsActive: () -> Unit = {}
     /** HLS akışını dosyaya indir (masaüstü: ffmpeg). Yoksa HLS-only parçalar indirilemez. */

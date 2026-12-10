@@ -12,10 +12,13 @@ import android.widget.FrameLayout
 import kotlin.concurrent.thread
 
 /**
- * Google'ın kendi giriş sayfası. Şifreyi Google alır; biz sadece giriş
- * bittikten sonra music.youtube.com çerezlerini okuyup saklıyoruz.
+ * Google'ın (ya da SoundCloud'un) kendi giriş sayfası. Şifreyi onlar alır; biz sadece
+ * giriş bittikten sonra çerezleri okuyup saklıyoruz: YouTube'da music.youtube.com
+ * çerezleri, SoundCloud'da oauth_token.
  */
 class LoginActivity : Activity() {
+    companion object { const val SERVICE = "service" }
+
     private lateinit var web: WebView
     private var done = false
 
@@ -36,6 +39,7 @@ class LoginActivity : Activity() {
             cm.setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String) {
+                    if (sc) { checkSc(cm); return }
                     if (done || !url.startsWith("https://music.youtube.com")) return
                     val c = cm.getCookie("https://music.youtube.com") ?: return
                     if (!c.contains("SAPISID=")) return
@@ -55,10 +59,37 @@ class LoginActivity : Activity() {
             insets
         }
         setContentView(root)
+        if (sc) {
+            web.loadUrl("https://soundcloud.com/signin")
+            poll(cm)
+            return
+        }
         web.loadUrl(
             "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true" +
                 "&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F"
         )
+    }
+
+    private val sc get() = intent.getStringExtra(SERVICE) == "soundcloud"
+
+    /** SoundCloud girişi sayfa yüklenmeden de bitebiliyor (açılır pencere / JS): çerezi düzenli yokla. */
+    private fun poll(cm: CookieManager) {
+        if (done || isFinishing) return
+        checkSc(cm)
+        web.postDelayed({ poll(cm) }, 1500)
+    }
+
+    private fun checkSc(cm: CookieManager) {
+        if (done) return
+        val token = cm.getCookie("https://soundcloud.com")?.split(";")?.map { it.trim() }
+            ?.firstOrNull { it.startsWith("oauth_token=") }?.substringAfter("=")?.takeIf { it.isNotEmpty() } ?: return
+        done = true
+        cm.flush()
+        // Doğrulama ağ isteği: ana iş parçacığında olmaz.
+        thread(isDaemon = true) {
+            val ok = runCatching { Sc.save(token) }.onFailure { Logbook.add("ERR", it.message ?: "SoundCloud girişi") }.isSuccess
+            runOnUiThread { setResult(if (ok) RESULT_OK else RESULT_CANCELED); finish() }
+        }
     }
 
     @Deprecated("Activity API")

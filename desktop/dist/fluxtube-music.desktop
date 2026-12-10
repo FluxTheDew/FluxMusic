@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=FluxTube Music
+GenericName=Müzik çalar
+Comment=YouTube Music ve SoundCloud çalar, internetsiz dinleme
+Exec=@EXEC@ %U
+Icon=fluxtube-music
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;
+Keywords=music;youtube;soundcloud;müzik;
+StartupWMClass=fluxtube-music

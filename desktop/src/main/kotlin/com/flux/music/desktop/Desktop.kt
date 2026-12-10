@@ -1,7 +1,6 @@
 package com.flux.music.desktop
 
 import com.flux.music.Logbook
-import com.flux.music.Net
 import com.flux.music.Platform
 import okhttp3.Request
 import okhttp3.Response
@@ -63,8 +62,7 @@ object Desktop {
         val fmt = when (out.name.removeSuffix(".part").substringAfterLast('.')) {
             "mp3" -> "mp3"; "opus" -> "ogg"; else -> "ipod"
         }
-        val proxy = Net.scProxyUrl()?.let { listOf("-http_proxy", it) } ?: emptyList()
-        val p = ProcessBuilder(listOf("ffmpeg", "-nostdin", "-loglevel", "error", "-y") + proxy + listOf("-i", url, "-vn", "-c", "copy", "-f", fmt, out.absolutePath))
+        val p = ProcessBuilder("ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", url, "-vn", "-c", "copy", "-f", fmt, out.absolutePath)
             .redirectErrorStream(true).start()
         val log = p.inputStream.bufferedReader().readText()
         try {
@@ -134,6 +132,50 @@ object BrowserLogin {
             }
         } finally {
             busy = null
+        }
+    }
+
+    /**
+     * Giriş penceresi açmadan, kullanıcının tarayıcısındaki güncel çerezlerden sonucu çıkar
+     * (Google çerezleri tarayıcıda döndükçe bizdeki kopya eskiyor). Firefox ailesinde çerez dosyası,
+     * Chromium'da giriş profili görünmez pencerede açılıp okunur.
+     */
+    fun <T> peek(service: String, url: String, hosts: List<String>, done: (List<Cookie>) -> T?): T? {
+        if (busy != null) return null
+        val def = defaultBrowser()
+        if (firefoxFamily.containsMatchIn(def)) {
+            for (db in firefoxDbs()) for (group in readFirefox(db, hosts)) done(group)?.let { return it }
+            return null
+        }
+        val exe = browser() ?: return null
+        val profile = File(Platform.dataDir, "browser-$service")
+        if (!profile.isDirectory) return null
+        File(profile, "DevToolsActivePort").delete()
+        val p = ProcessBuilder(
+            exe, "--user-data-dir=${profile.absolutePath}", "--remote-debugging-port=0", "--headless=new",
+            "--remote-allow-origins=http://127.0.0.1", "--no-first-run", "--no-default-browser-check", url,
+        ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+        var cdp: Cdp? = null
+        try {
+            val portFile = File(profile, "DevToolsActivePort")
+            val until = System.currentTimeMillis() + 15_000
+            while (!portFile.isFile || portFile.readLines().size < 2) {
+                if (!p.isAlive || System.currentTimeMillis() > until) return null
+                Thread.sleep(200)
+            }
+            val (port, path) = portFile.readLines().let { it[0].trim() to it[1].trim() }
+            cdp = Cdp("ws://127.0.0.1:$port$path")
+            Thread.sleep(6000) // sayfa yüklensin, Google çerezleri döndürsün
+            val arr = cdp.call("Storage.getCookies").optJSONArray("cookies") ?: JSONArray()
+            val cookies = (0 until arr.length()).map { arr.getJSONObject(it) }
+                .map { Cookie(it.optString("name"), it.optString("value"), it.optString("domain")) }
+            runCatching { cdp.call("Browser.close") }
+            return done(cookies)
+        } catch (e: Exception) {
+            return null
+        } finally {
+            cdp?.close()
+            if (p.isAlive) { p.destroy(); p.waitFor(3, TimeUnit.SECONDS); if (p.isAlive) p.destroyForcibly() }
         }
     }
 

@@ -21,3 +21,28 @@ application {
     // Günlük her zaman UTF-8 (Türkçe harfler bozulmasın).
     applicationDefaultJvmArgs = listOf("-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-Xmx256m")
 }
+
+// Sürüm: CI'da APK ile aynı (0.1.<çalıştırma no>), yerelde "dev". Güncelleme denetimi bunu kullanır.
+version = System.getenv("GITHUB_RUN_NUMBER")?.let { "0.1.$it" } ?: "dev"
+
+tasks.jar {
+    manifest { attributes("Implementation-Version" to project.version) }
+}
+
+// Linux paketi: çekirdek + arayüz + pencere başlatıcı + .desktop + kurulum betiği.
+distributions {
+    main {
+        contents {
+            from("../app/src/main/assets/web") { into("web") }
+            from("dist/fluxtube-music") { into("bin"); filePermissions { unix("755") } }
+            from("dist/install.sh") { filePermissions { unix("755") } }
+            from(files("dist/fluxtube-music.desktop", "dist/fluxtube-music.png")) { into("share") }
+        }
+    }
+}
+tasks.distTar {
+    archiveFileName.set("FluxTube-Music-linux.tar.gz")
+    compression = Compression.GZIP
+    eachFile { path = path.replaceFirst(Regex("^[^/]+/"), "FluxTube-Music/") }
+    includeEmptyDirs = false
+}

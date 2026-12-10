@@ -62,6 +62,7 @@ class MainActivity : Activity() {
     private var nextAdds = 0
     private var pendingScan = -1
     private var pendingCover: String? = null
+    private var pendingScLogin = -1
     private val noArt = Collections.synchronizedSet(HashSet<String>())
 
     // --- teşhis: arayüz açılmazsa / donarsa Android'in kendi penceresiyle göster ---
@@ -128,9 +129,9 @@ class MainActivity : Activity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
         }
-        if (Updater.phase == "idle" && Net.online(this)) Updater.check(this)
+        if (Updater.phase == "idle" && Net.online()) Updater.check(this)
         // Eski eşitlemede kapağı kaydedilmemiş YouTube listeleri varsa doldur.
-        if (YtAccount.loggedIn && Net.online(this) && Library.playlists().any { it.src != null && it.thumb == null }) {
+        if (YtAccount.loggedIn && Net.online() && Library.playlists().any { it.src != null && it.thumb == null }) {
             bg.execute { runCatching { YtAccount.refreshThumbs() }.onFailure { Logbook.add("ERR", "liste kapakları alınamadı: ${it.message}") } }
         }
     }
@@ -313,8 +314,10 @@ class MainActivity : Activity() {
             .put("lrev", Library.rev)
             .put("drev", Downloads.rev)
             .put("dlActive", Downloads.active())
-            .put("online", Net.online(this))
+            .put("online", Net.online())
             .put("arev", YtAccount.rev)
+            .put("screv", Sc.rev)
+            .put("scSyncing", Sc.syncing)
             .put("srev", PlaybackService.suggestRev)
             .put("syncing", YtAccount.syncing)
             .put("update", JSONObject()
@@ -339,7 +342,7 @@ class MainActivity : Activity() {
         play()
     }
 
-    private fun items(ids: List<String>): List<MediaItem> = ids.mapNotNull { Library.mediaItem(it) }
+    private fun items(ids: List<String>): List<MediaItem> = ids.mapNotNull { mediaItemOf(it) }
 
     private fun doEnqueue(c: MediaController, ids: List<String>, mode: String, start: Int) {
         val items = items(ids)
@@ -399,7 +402,7 @@ class MainActivity : Activity() {
                         r.release()
                     }
                 }
-                Net.online(this) -> Downloads.saveArt(s)
+                Net.online() -> Downloads.saveArt(s)
             }
             if (!f.exists()) noArt.add(id)
         }
@@ -415,7 +418,7 @@ class MainActivity : Activity() {
         Library.coverFile(pid).takeIf { it.exists() && it.length() > 0 }?.let { return fileResponse(it) }
         val p = Library.playlist(pid) ?: return null
         val cached = Library.artFile("pl:$pid-${p.thumb?.hashCode() ?: 0}")
-        if (!cached.exists() && !p.thumb.isNullOrEmpty() && Net.online(this)) runCatching {
+        if (!cached.exists() && !p.thumb.isNullOrEmpty() && Net.online()) runCatching {
             Net.client.newCall(okhttp3.Request.Builder().url(p.thumb).header("User-Agent", Net.UA).build()).execute().use { r ->
                 if (r.isSuccessful) r.body?.bytes()?.takeIf { it.isNotEmpty() }?.let { cached.writeBytes(it) }
             }
@@ -428,6 +431,12 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SC_LOGIN) {
+            val req = pendingScLogin
+            pendingScLogin = -1
+            if (req >= 0) reply(req, JSONObject().put("ok", true).put("data", JSONObject().put("ok", resultCode == RESULT_OK)))
+            return
+        }
         if (requestCode != REQ_COVER) return
         val pid = pendingCover ?: return
         pendingCover = null
@@ -498,7 +507,7 @@ class MainActivity : Activity() {
 
     private fun autoDownload(ids: List<String>) {
         val mode = Prefs.get("autoDl")
-        if (mode == "always" || (mode == "wifi" && Net.unmetered(this))) Downloads.enqueue(ids)
+        if (mode == "always" || (mode == "wifi" && Net.unmetered())) Downloads.enqueue(ids)
     }
 
     private fun songsJson(list: List<Song>) = JSONArray().apply { list.forEach { put(it.uiJson()) } }
@@ -567,7 +576,8 @@ class MainActivity : Activity() {
             val ids = (from until n).map { i -> it.getMediaItemAt(i).mediaId }.shuffled()
             it.replaceMediaItems(from, n, items(ids))
         }
-        @JavascriptInterface fun saveQueue(name: String): String = Library.createPlaylist(name, queueIds)
+        @JavascriptInterface fun saveQueue(name: String): String =
+            Library.createPlaylist(name, queueIds).also { Remote.created(it, Prefs.get("mode")) }
 
         // kitaplık
         @JavascriptInterface
@@ -575,7 +585,7 @@ class MainActivity : Activity() {
 
         /** Aramadan gelen şarkıları kitaplığa kaydet (beğenmeden önce). */
         @JavascriptInterface fun remember(json: String): Int = parseSongs(json).size
-        @JavascriptInterface fun like(id: String, on: Boolean) = Library.setLiked(id, on)
+        @JavascriptInterface fun like(id: String, on: Boolean) { Library.setLiked(id, on); Remote.like(id, on) }
         @JavascriptInterface fun deleteDownload(id: String) = Library.deleteDownload(id)
         @JavascriptInterface fun forget(id: String) = Library.forget(id)
 
@@ -584,7 +594,7 @@ class MainActivity : Activity() {
             val all = Library.all()
             return JSONObject()
                 .put("songs", all.size)
-                .put("downloaded", all.count { it.isYt && it.offline })
+                .put("downloaded", all.count { it.isRemote && it.offline })
                 .put("local", all.count { it.isLocal })
                 .put("bytes", Library.usedBytes())
                 .toString()
@@ -597,6 +607,7 @@ class MainActivity : Activity() {
                 val songs = p.songs.mapNotNull { Library.get(it) }
                 put(JSONObject().put("id", p.id).put("name", p.name).put("count", songs.size)
                     .put("yt", p.src != null)
+                    .put("sc", p.src?.startsWith("sc:") == true)
                     .put("dl", songs.count { it.offline })
                     .put("cover", "pl:" + p.id)
                     // Kapak değişince WebView önbelleği eskisini göstermesin.
@@ -611,6 +622,7 @@ class MainActivity : Activity() {
         fun playlist(id: String): String {
             val p = Library.playlist(id) ?: return "null"
             return JSONObject().put("id", p.id).put("name", p.name).put("yt", p.src != null)
+                .put("sc", p.src?.startsWith("sc:") == true)
                 .put("cover", "pl:" + p.id)
                 .put("coverV", Library.coverVersion(p))
                 .put("custom", Library.coverFile(p.id).exists())
@@ -621,7 +633,7 @@ class MainActivity : Activity() {
         fun createPlaylist(name: String, json: String): String {
             val ids = parseSongs(json).map { it.id }
             autoDownload(ids)
-            return Library.createPlaylist(name, ids)
+            return Library.createPlaylist(name, ids).also { Remote.created(it, Prefs.get("mode")) }
         }
 
         @JavascriptInterface
@@ -629,17 +641,30 @@ class MainActivity : Activity() {
             val ids = parseSongs(json).map { it.id }
             autoDownload(ids)
             Library.editPlaylist(pid) { p -> p.copy(songs = (p.songs + ids).toMutableList()) }
+            Remote.added(pid, ids)
             return ids.size
         }
 
-        @JavascriptInterface fun plRemove(pid: String, index: Int) = Library.editPlaylist(pid) { p ->
-            if (index in p.songs.indices) p.songs.removeAt(index); p
+        // Hesaptan gelen listelerde değişiklik YouTube Music'e de yazılır (Remote).
+        @JavascriptInterface fun plRemove(pid: String, index: Int) {
+            var gone: String? = null
+            Library.editPlaylist(pid) { p -> if (index in p.songs.indices) gone = p.songs.removeAt(index); p }
+            gone?.let { Remote.removed(pid, it) }
         }
-        @JavascriptInterface fun plMove(pid: String, from: Int, to: Int) = Library.editPlaylist(pid) { p ->
-            if (from in p.songs.indices && to in p.songs.indices) p.songs.add(to, p.songs.removeAt(from)); p
+        @JavascriptInterface fun plMove(pid: String, from: Int, to: Int) {
+            Library.editPlaylist(pid) { p ->
+                if (from in p.songs.indices && to in p.songs.indices) p.songs.add(to, p.songs.removeAt(from)); p
+            }
+            Remote.moved(pid)
         }
-        @JavascriptInterface fun plRename(pid: String, name: String) = Library.editPlaylist(pid) { p -> p.copy(name = name) }
-        @JavascriptInterface fun plDelete(pid: String) = Library.editPlaylist(pid) { null }
+        @JavascriptInterface fun plRename(pid: String, name: String) {
+            Library.editPlaylist(pid) { p -> p.copy(name = name) }
+            Remote.renamed(pid, name)
+        }
+        @JavascriptInterface fun plDelete(pid: String) {
+            Remote.deleting(pid)
+            Library.editPlaylist(pid) { null }
+        }
 
         // indirme
         @JavascriptInterface fun download(json: String): Int = Downloads.enqueue(parseSongs(json).map { it.id })
@@ -648,13 +673,18 @@ class MainActivity : Activity() {
         @JavascriptInterface fun dlClear() = Downloads.clearFinished()
 
         // çevrimiçi
-        @JavascriptInterface fun search(req: Int, q: String, filter: String) = async(req) { Yt.search(q, filter) }
+        @JavascriptInterface fun search(req: Int, q: String, filter: String, mode: String?) =
+            async(req) { if (mode == "sc") Sc.searchJson(q, filter) else Yt.search(q, filter) }
+        @JavascriptInterface fun searchAll(req: Int, q: String, mode: String?) =
+            async(req) { if (mode == "sc") Sc.searchAll(q) else YtAccount.searchAll(q) }
         @JavascriptInterface fun importLink(req: Int, url: String) = async(req) { Yt.importLink(url) }
-        @JavascriptInterface fun openList(req: Int, url: String) = async(req) { Yt.playlist(url) }
+        @JavascriptInterface fun openList(req: Int, url: String) =
+            async(req) { if (url.startsWith("sc:")) Sc.openList(url.removePrefix("sc:")) else Yt.playlist(url) }
 
         /** YT liste kimliği: önce music.youtube.com API'si (gizli listeler, karışıklar), olmazsa NewPipe. */
         @JavascriptInterface
         fun openYt(req: Int, id: String) = async(req) {
+            if (id.startsWith("sc:")) return@async Sc.openList(id.removePrefix("sc:"))
             try {
                 YtAccount.openList(id)
             } catch (e: Exception) {
@@ -663,7 +693,10 @@ class MainActivity : Activity() {
             }
         }
 
-        @JavascriptInterface fun home(req: Int) = async(req) { YtAccount.home() }
+        /** Ana sayfa: mod "sc" ise SoundCloud, değilse YT Music (params: ruh hali düğmesi). */
+        @JavascriptInterface fun home(req: Int, mode: String?, params: String?) = async(req) {
+            if (mode == "sc") Sc.home() else YtAccount.home(params?.takeIf { it.isNotEmpty() && it != "undefined" && it != "null" })
+        }
         @JavascriptInterface fun similar(req: Int, videoId: String) = async(req) { YtAccount.similar(videoId) }
 
         /** Sıranın altındaki ÖNERİLEN: çalma servisinin listesi (sıraya girenler buradan). */
@@ -671,7 +704,41 @@ class MainActivity : Activity() {
         @JavascriptInterface fun refreshSuggestions() = main.post { PlaybackService.instance?.refreshSuggestions() }
         @JavascriptInterface fun suggestChips(): String = PlaybackService.chipsJson
         @JavascriptInterface fun setSuggestChip(i: Int) = main.post { PlaybackService.instance?.setChip(i) }
-        @JavascriptInterface fun artist(req: Int, id: String) = async(req) { YtAccount.artist(id) }
+        @JavascriptInterface fun artist(req: Int, id: String) =
+            async(req) { if (id.startsWith("sc:")) Sc.artist(id.removePrefix("sc:")) else YtAccount.artist(id) }
+
+        // SoundCloud
+        @JavascriptInterface fun scAccount(): String = Sc.json().toString()
+        @JavascriptInterface fun scLogin(req: Int) = main.post {
+            pendingScLogin = req
+            @Suppress("DEPRECATION")
+            startActivityForResult(
+                android.content.Intent(this@MainActivity, LoginActivity::class.java).putExtra(LoginActivity.SERVICE, "soundcloud"),
+                REQ_SC_LOGIN,
+            )
+        }
+        @JavascriptInterface fun scLogout() {
+            Sc.logout()
+            // Giriş sayfası bir dahaki sefere eski oturumla kendiliğinden açılmasın.
+            android.webkit.CookieManager.getInstance().apply {
+                setCookie("https://soundcloud.com", "oauth_token=; Max-Age=0; Domain=.soundcloud.com; Path=/")
+                flush()
+            }
+        }
+        @JavascriptInterface fun scSync(req: Int) = async(req) { Sc.syncAll() }
+        @JavascriptInterface fun scTrack(req: Int, id: String) = async(req) { Sc.track(id.removePrefix("sc:")) }
+        @JavascriptInterface fun scFeed(req: Int) = async(req) { Sc.feed(60) }
+        @JavascriptInterface fun scLibrary(req: Int) = async(req) { Sc.library() }
+        @JavascriptInterface fun scMore(req: Int, url: String) = async(req) { Sc.more(url) }
+        @JavascriptInterface fun scListCard(req: Int, id: String) = async(req) { Sc.listCard(id.removePrefix("sc:")) }
+        @JavascriptInterface fun scFollow(req: Int, id: String, on: String) =
+            async(req) { Sc.follow(id.removePrefix("sc:"), on == "true"); JSONObject().put("ok", true) }
+        @JavascriptInterface fun scComments(req: Int, id: String) = async(req) { Sc.comments(id.removePrefix("sc:")) }
+        @JavascriptInterface fun scWave(req: Int, url: String) = async(req) { Sc.waveform(url) }
+        @JavascriptInterface fun scLike(req: Int, id: String, on: Boolean) =
+            async(req) { Sc.like(id.removePrefix("sc:"), on); JSONObject().put("liked", on) }
+        @JavascriptInterface fun scComment(req: Int, id: String, body: String, atMs: Double) =
+            async(req) { Sc.comment(id.removePrefix("sc:"), body, atMs.toLong()) }
 
         /** Liste kapağı: galeriden resim seç / kaldır. */
         @JavascriptInterface fun pickCover(pid: String) = main.post {
@@ -721,8 +788,10 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun syncList(req: Int, pid: String) = async(req) {
             val p = Library.playlist(pid) ?: throw java.io.IOException("liste yok")
-            val src = p.src?.removePrefix("yt:") ?: throw java.io.IOException("bu liste YouTube'dan gelmemiş")
-            JSONObject().put("songs", YtAccount.syncOne(src, null))
+            val src = p.src ?: throw java.io.IOException("bu liste bir hesaptan gelmemiş")
+            JSONObject().put("songs",
+                if (src.startsWith("sc:")) Sc.syncOne(src.removePrefix("sc:"), null)
+                else YtAccount.syncOne(src.removePrefix("yt:"), null))
         }
 
         // ayarlar
@@ -748,5 +817,6 @@ class MainActivity : Activity() {
         private const val REQ_NOTIF = 2
         private const val REQ_AUDIO = 3
         private const val REQ_COVER = 4
+        private const val REQ_SC_LOGIN = 5
     }
 }

@@ -9,6 +9,7 @@ import com.flux.music.QueueHost
 import com.flux.music.Song
 import com.flux.music.Suggestions
 import com.flux.music.Sc
+import com.flux.music.ScYt
 import com.flux.music.Yt
 import org.json.JSONArray
 import org.json.JSONObject
@@ -176,8 +177,6 @@ class MpvPlayer(private val sock: File) : QueueHost {
                 if (tok != loadToken) return@post
                 url.onSuccess { u ->
                     send("set_property", "pause", !want)
-                    val scStream = Library.get(id)?.isSc == true && !File(u).exists()
-                    send("set_property", "http-proxy", if (scStream) Net.scProxyUrl() ?: "" else "")
                     send("loadfile", u, "replace")
                 }.onFailure { onError(it.message ?: "çözülemedi") }
             }
@@ -189,7 +188,13 @@ class MpvPlayer(private val sock: File) : QueueHost {
         s.file?.let { f -> if (File(f).exists()) return f }
         if (!s.isRemote) throw IOException("dosya bulunamadı")
         if (!Net.online()) throw IOException("çevrimdışı ve indirilmemiş")
-        return if (s.isSc) Sc.stream(s.scId).url else Yt.audio(s.videoId).url
+        if (!s.isSc) return Yt.audio(s.videoId).url
+        // SoundCloud'da burada tam çalınamıyorsa (ülke engeli / DRM) aynı şarkı YouTube'dan; arayüz SC'de gibi görünür.
+        return try {
+            Sc.stream(s.scId).url
+        } catch (e: Sc.Limited) {
+            Yt.audio(ScYt.videoFor(s)).url
+        }
     }
 
     private fun onLoaded() {

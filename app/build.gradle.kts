@@ -52,6 +52,8 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    // Ortak çekirdek (masaüstüyle aynı kaynaklar): YouTube, SoundCloud, kitaplık, indirmeler.
+    sourceSets["main"].java.srcDir("../core/src/main/kotlin")
     packaging {
         resources {
             excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/*.kotlin_module")

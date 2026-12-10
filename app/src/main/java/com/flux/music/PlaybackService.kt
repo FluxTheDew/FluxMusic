@@ -106,13 +106,18 @@ class PlaybackService : MediaSessionService() {
     /** Yükleme iş parçacığında çalışır; ağ çağrısı yapabilir. */
     private fun resolve(spec: DataSpec): DataSpec {
         val u = spec.uri
-        if (u.scheme != "ytm") return spec
-        val vid = u.schemeSpecificPart
-        val song = Library.get("yt:$vid")
+        if (u.scheme != "ytm" && u.scheme != "scm") return spec
+        val sc = u.scheme == "scm"
+        val song = Library.get((if (sc) "sc:" else "yt:") + u.schemeSpecificPart)
         song?.file?.let { f -> File(f).takeIf { it.exists() }?.let { return spec.withUri(Uri.fromFile(it)) } }
-        if (!Net.online(this)) throw IOException("çevrimdışı ve indirilmemiş")
-        val pick = Yt.audio(vid)
-        return spec.withUri(Uri.parse(pick.url))
+        if (!Net.online()) throw IOException("çevrimdışı ve indirilmemiş")
+        if (!sc) return spec.withUri(Uri.parse(Yt.audio(u.schemeSpecificPart).url))
+        // SoundCloud: tam ve düz (HLS olmayan) akış varsa o; yoksa aynı şarkı YouTube'dan.
+        val st = try { Sc.stream(u.schemeSpecificPart).takeIf { !it.hls } } catch (e: Sc.Limited) { null }
+        if (st != null) return spec.withUri(Uri.parse(st.url))
+        val s = song ?: throw IOException("parça kitaplıkta yok")
+        Logbook.add("SYS", "${s.title}: SoundCloud'da tam akış yok, YouTube'dan çalınıyor")
+        return spec.withUri(Uri.parse(Yt.audio(ScYt.videoFor(s)).url))
     }
 
     // --- olaylar ----------------------------------------------------------------
@@ -152,7 +157,7 @@ class PlaybackService : MediaSessionService() {
             if (!player.playWhenReady) return
 
             // Süresi dolmuş YouTube adresi olabilir: bir kez taze adresle dene.
-            if (song?.isYt == true && !song.offline && Net.online(this@PlaybackService) && retried.add(id)) {
+            if (song?.isRemote == true && !song.offline && Net.online() && retried.add(id)) {
                 Yt.forget(song.videoId)
                 player.prepare()
                 return
@@ -294,7 +299,7 @@ class PlaybackService : MediaSessionService() {
      * radyoları karıştırılarak. replace=false: liste bittiyse sonuna ekle.
      */
     private fun fetch(seedIds: List<String>, replace: Boolean) {
-        if (suggestBusy || !Net.online(this) || seedIds.isEmpty()) return
+        if (suggestBusy || !Net.online() || seedIds.isEmpty()) return
         suggestBusy = true
         val exclude = queueIds().toSet() + pending.map { it.id } + shown
         val forAnchor = anchor
@@ -357,7 +362,7 @@ class PlaybackService : MediaSessionService() {
         fromSuggest.add(next.id)
         shown.add(next.id)
         val saved = Library.upsert(next)
-        player.addMediaItem(Library.mediaItem(saved))
+        player.addMediaItem(saved.mediaItem())
         if (startNow) {
             player.seekToNextMediaItem()
             player.prepare()
@@ -396,7 +401,7 @@ class PlaybackService : MediaSessionService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> {
-            val out = mediaItems.mapNotNull { Library.mediaItem(it.mediaId) }.toMutableList()
+            val out = mediaItems.mapNotNull { mediaItemOf(it.mediaId) }.toMutableList()
             return Futures.immediateFuture(out)
         }
     }
@@ -426,7 +431,7 @@ class PlaybackService : MediaSessionService() {
             var index = o.optInt("index", 0)
             val items = ArrayList<MediaItem>()
             for (i in 0 until ids.length()) {
-                val item = Library.mediaItem(ids.getString(i))
+                val item = mediaItemOf(ids.getString(i))
                 if (item == null) { if (i < index) index--; continue }
                 items.add(item)
             }

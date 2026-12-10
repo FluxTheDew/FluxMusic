@@ -76,18 +76,7 @@ object Sc {
             .header("Origin", "https://soundcloud.com").header("Referer", "https://soundcloud.com/")
         if (loggedIn) b.header("Authorization", "OAuth $token")
         else if (method != "GET") throw IOException("önce SoundCloud'a giriş yap")
-        val request = b.build()
-        val response = if (Net.torEnabled) {
-            try {
-                Net.viaTor().newCall(request).execute()
-            } catch (torErr: Exception) {
-                Logbook.add("WARN", "Tor bağlantısı başarısız, doğrudan deneniyor: ${torErr.message}")
-                Net.client.newCall(request).execute()
-            }
-        } else {
-            Net.viaProxy().newCall(request).execute()
-        }
-        response.use { r ->
+        Net.client.newCall(b.build()).execute().use { r ->
             if (r.code == 401 && loggedIn) {
                 Logbook.add("ERR", "SoundCloud oturumu geçersiz, tekrar giriş yap")
                 throw IOException("SoundCloud oturumu sona ermiş: tekrar giriş yap")
@@ -182,11 +171,11 @@ object Sc {
             .put("limited", limited(t) ?: JSONObject.NULL)
     }
 
-    private fun userJson(u: JSONObject) = JSONObject().put("kind", "artist").put("artist", "sc:" + u.optLong("id"))
+    fun userJson(u: JSONObject) = JSONObject().put("kind", "artist").put("artist", "sc:" + u.optLong("id"))
         .put("title", opt(u, "username")).put("subs", u.optLong("followers_count")).put("thumb", big(opt(u, "avatar_url")))
         .put("city", opt(u, "city")).put("tracks", u.optLong("track_count")).put("verified", u.optBoolean("verified"))
 
-    private fun listJson(p: JSONObject) = JSONObject().put("kind", "list").put("url", "sc:" + p.optLong("id")).put("title", opt(p, "title"))
+    fun listJson(p: JSONObject) = JSONObject().put("kind", "list").put("url", "sc:" + p.optLong("id")).put("list", "sc:" + p.optLong("id")).put("title", opt(p, "title"))
         .put("artist", opt(p.optJSONObject("user"), "username")).put("count", p.optInt("track_count"))
         .put("thumb", big(opt(p, "artwork_url").ifEmpty { opt(p.optJSONObject("user"), "avatar_url") }))
         .put("album", p.optBoolean("is_album")).put("likes", p.optLong("likes_count"))
@@ -416,21 +405,165 @@ object Sc {
         return JSONObject().put("name", name ?: "liste").put("songs", JSONArray().apply { songs.forEach { put(it.uiJson()) } })
     }
 
-    /** Sanatçı sayfası (YouTube sanatçısıyla aynı biçim). */
+    /**
+     * Sanatçı sayfası. Eski alanlar (name, thumb, songs, lists) telefon arayüzü için; masaüstü
+     * SoundCloud sayfası "sc" altındakileri kullanır: profil, sekmeler, benzer sanatçılar, takipçiler.
+     */
     fun artist(id: String): JSONObject {
         val u = get("/users/$id")
-        val songs = JSONArray()
-        collect("/users/$id/toptracks?limit=20&linked_partitioning=1", limit = 20) { t -> song(t)?.let { songs.put(it.uiJson()) } }
-        val lists = JSONArray()
-        runCatching {
-            collect("/users/$id/playlists_without_albums?limit=20&linked_partitioning=1", limit = 20) { p ->
-                lists.put(JSONObject().put("kind", "list").put("list", "sc:" + p.optLong("id")).put("title", opt(p, "title"))
-                    .put("artist", p.optInt("track_count").toString() + " parça").put("thumb", big(opt(p, "artwork_url"))))
+        val next = JSONObject()
+        fun tracks(path: String, key: String) = JSONArray().also { out ->
+            runCatching { page("$path?limit=20&linked_partitioning=1", out).let { if (it != null) next.put(key, it) } }
+        }
+        fun lists(path: String, key: String) = JSONArray().also { out ->
+            runCatching { page("$path?limit=20&linked_partitioning=1", out).let { if (it != null) next.put(key, it) } }
+        }
+        fun users(path: String, n: Int) = JSONArray().also { out ->
+            runCatching { collect("$path?limit=$n&linked_partitioning=1", limit = n) { x -> out.put(userJson(x)) } }
+        }
+        val popular = tracks("/users/$id/toptracks", "popular")
+        val recent = tracks("/users/$id/tracks", "recent")
+        val reposts = tracks("/stream/users/$id/reposts", "reposts")
+        val albums = lists("/users/$id/albums", "albums")
+        val playlists = lists("/users/$id/playlists_without_albums", "playlists")
+        val badges = u.optJSONObject("badges")
+        val banner = u.optJSONObject("visuals")?.optJSONArray("visuals")?.optJSONObject(0)?.let { opt(it, "visual_url") } ?: ""
+        val sc = JSONObject()
+            .put("id", "sc:$id").put("name", opt(u, "username")).put("full", opt(u, "full_name"))
+            .put("avatar", big(opt(u, "avatar_url"))).put("banner", banner)
+            .put("city", opt(u, "city")).put("country", opt(u, "country_code"))
+            .put("verified", u.optBoolean("verified") || badges?.optBoolean("verified") == true)
+            .put("pro", badges?.let { it.optBoolean("pro") || it.optBoolean("pro_unlimited") || it.optBoolean("creator_mid_tier") } == true)
+            .put("followers", u.optLong("followers_count")).put("followings", u.optLong("followings_count"))
+            .put("tracks", u.optLong("track_count")).put("desc", opt(u, "description"))
+            .put("url", opt(u, "permalink_url"))
+            .put("popular", popular).put("recent", recent).put("reposts", reposts)
+            .put("albums", albums).put("playlists", playlists).put("next", next)
+            .put("related", users("/users/$id/relatedartists", 12))
+            .put("fans", users("/users/$id/followers", 12))
+            .put("following", isFollowing(id))
+        val songs = JSONArray().apply { for (k in 0 until popular.length()) put(popular.get(k)) }
+        val old = JSONArray().apply {
+            for (k in 0 until playlists.length()) playlists.optJSONObject(k)?.let { p ->
+                put(JSONObject().put("kind", "list").put("list", p.optString("url")).put("title", p.optString("title"))
+                    .put("artist", p.optInt("count").toString() + " parça").put("thumb", p.optString("thumb")))
             }
         }
         return JSONObject().put("name", opt(u, "username")).put("thumb", big(opt(u, "avatar_url")))
             .put("songs", songs).put("songsTitle", "Popüler parçalar").put("listsTitle", "Listeler")
-            .put("lists", lists).put("all", JSONObject.NULL)
+            .put("lists", old).put("all", JSONObject.NULL).put("sc", sc)
+    }
+
+    /** Tek sayfa: parça / liste / repost öğelerini out'a ekler, sonraki sayfanın adresini döner (yoksa null). */
+    private fun page(url: String, out: JSONArray): String? {
+        val r = get(url)
+        val arr = r.optJSONArray("collection") ?: JSONArray()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            when {
+                o.optString("kind") == "track" -> trackJson(o)?.let { out.put(it) }
+                o.optString("kind") == "playlist" -> out.put(listJson(o))
+                o.has("track") && !o.isNull("track") -> o.optJSONObject("track")?.let { trackJson(it) }?.let { out.put(it) }
+                o.has("playlist") && !o.isNull("playlist") -> o.optJSONObject("playlist")?.let { out.put(listJson(it)) }
+            }
+        }
+        return r.optString("next_href").takeIf { it.startsWith(API) }
+    }
+
+    /** Albüm / liste kartı (SoundCloud profilindeki gibi): liste bilgisi + tüm parçalar (dalga formlu). */
+    fun listCard(id: String): JSONObject {
+        val p = get("/playlists/$id?representation=full")
+        val arr = p.optJSONArray("tracks") ?: JSONArray()
+        val full = HashMap<Long, JSONObject>()
+        val order = ArrayList<Long>()
+        for (i in 0 until arr.length()) {
+            val t = arr.optJSONObject(i) ?: continue
+            val tid = t.optLong("id").takeIf { it > 0 } ?: continue
+            order.add(tid)
+            if (t.has("title")) full[tid] = t
+        }
+        for (chunk in order.filter { it !in full }.chunked(50)) {
+            val a = get("/tracks?ids=" + chunk.joinToString(",")).optJSONArray("collection") ?: continue
+            for (i in 0 until a.length()) a.optJSONObject(i)?.let { full[it.optLong("id")] = it }
+        }
+        val tracks = JSONArray()
+        for (tid in order) full[tid]?.let { trackJson(it) }?.let { tracks.put(it) }
+        val date = opt(p, "release_date").ifEmpty { opt(p, "created_at") }
+        return listJson(p).put("tracks", tracks).put("year", date.take(4)).put("created", date)
+            .put("genre", opt(p, "genre")).put("reposts", p.optLong("reposts_count"))
+    }
+
+    /** Sanatçı sayfasında kaydırdıkça devamı: {items, next}. Sadece api-v2 adresleri. */
+    fun more(url: String): JSONObject {
+        if (!url.startsWith(API)) throw IOException("geçersiz adres")
+        val out = JSONArray()
+        val next = page(url, out)
+        return JSONObject().put("items", out).put("next", next ?: JSONObject.NULL)
+    }
+
+    @Volatile private var followIds: MutableSet<Long>? = null
+
+    private fun isFollowing(id: String): Boolean {
+        if (!loggedIn) return false
+        val set = followIds ?: java.util.Collections.synchronizedSet(HashSet<Long>()).also { s ->
+            runCatching {
+                // ids uç noktası sayı dizisi döner; collect nesne beklediği için elle oku.
+                val r = get("/users/${myId()}/followings/ids?limit=5000")
+                val a = r.optJSONArray("collection") ?: JSONArray()
+                for (k in 0 until a.length()) a.optLong(k).takeIf { it > 0 }?.let { s.add(it) }
+            }
+            followIds = s
+        }
+        return id.toLongOrNull()?.let { it in set } == true
+    }
+
+    /** Takip et / bırak. */
+    fun follow(id: String, on: Boolean) {
+        req(if (on) "POST" else "DELETE", "/me/followings/$id")
+        id.toLongOrNull()?.let { if (on) followIds?.add(it) else followIds?.remove(it) }
+        Logbook.add("SYS", "SoundCloud: " + (if (on) "takip edildi" else "takip bırakıldı") + " ($id)")
+    }
+
+    /**
+     * SoundCloud kitaplığı (sitedeki gibi): son çalınanlar, beğeniler, listeler, albümler,
+     * takip edilenler, geçmiş.
+     */
+    fun library(): JSONObject {
+        if (!loggedIn) throw IOException("önce SoundCloud'a giriş yap")
+        val me = myId()
+        val recent = JSONArray()
+        runCatching {
+            collect("/me/play-history/contexts?limit=12&linked_partitioning=1", limit = 12) { o ->
+                o.optJSONObject("playlist")?.let { recent.put(listJson(it)) }
+                    ?: o.optJSONObject("user")?.let { recent.put(userJson(it)) }
+                    ?: o.optJSONObject("track")?.let { t -> trackJson(t)?.let { recent.put(it) } }
+            }
+        }
+        val likes = JSONArray()
+        runCatching {
+            collect("/users/$me/track_likes?limit=48&linked_partitioning=1", limit = 48) { o ->
+                o.optJSONObject("track")?.let { trackJson(it) }?.let { likes.put(it) }
+            }
+        }
+        val playlists = JSONArray()
+        val albums = JSONArray()
+        runCatching {
+            collect("/me/library/all?limit=50&linked_partitioning=1", limit = 200) { o ->
+                val p = o.optJSONObject("playlist") ?: return@collect
+                val j = listJson(p)
+                if (o.optString("type").startsWith("album") || p.optBoolean("is_album")) albums.put(j) else playlists.put(j)
+            }
+        }
+        val following = JSONArray()
+        runCatching { collect("/users/$me/followings?limit=48&linked_partitioning=1", limit = 48) { u -> following.put(userJson(u)) } }
+        val history = JSONArray()
+        runCatching {
+            collect("/me/play-history/tracks?limit=48&linked_partitioning=1", limit = 48) { o ->
+                o.optJSONObject("track")?.let { trackJson(it) }?.let { history.put(it) }
+            }
+        }
+        return JSONObject().put("recent", recent).put("likes", likes).put("playlists", playlists)
+            .put("albums", albums).put("following", following).put("history", history)
     }
 
     /** Akış: takip ettiklerinin paylaşımları ve repostları. [{song…, by, repost}] */
@@ -507,86 +640,40 @@ object Sc {
         else -> null
     }
 
+    /**
+     * Parça burada tam çalınamıyor: ülke engeli (sadece 30 sn önizleme) ya da tam hali sadece
+     * DRM'li şifreli akış. Çalar / indirici bu durumda aynı şarkıyı YouTube'dan bulur (ScYt).
+     */
+    class Limited(msg: String) : IOException(msg)
+
     fun stream(trackId: String): Stream {
         val t = get("/tracks/$trackId")
-        if (Net.torEnabled) {
-            val auth = t.optString("track_authorization")
-            val trs = t.optJSONObject("media")?.optJSONArray("transcodings")
-            val torAll = trs?.let { (0 until it.length()).mapNotNull { i -> it.optJSONObject(i) }.filter { o -> o.optString("url").isNotEmpty() } } ?: emptyList()
-            val encr = torAll.filter {
-                !it.optString("preset").startsWith("abr") && !it.optBoolean("snipped") &&
-                    (it.optJSONObject("format")?.optString("protocol") ?: "").let { p -> p.endsWith("hls") && p != "hls" }
-            }
-            for (enc in encr) {
-                val encUrl = enc.optString("url")
-                val plainUrl = encUrl.replace(Regex("/(cbc-encrypted-hls|ctr-encrypted-hls)$"), "/hls")
-                    .replace(Regex("/(cbc-encrypted-hls|ctr-encrypted-hls)\\?"), "/hls?")
-                if (plainUrl != encUrl) {
-                    var u = plainUrl
-                    if (auth.isNotEmpty()) u += (if ('?' in u) "&" else "?") + "track_authorization=" + auth
-                    val resolved = runCatching { get(u).optString("url") }.getOrNull()
-                    if (!resolved.isNullOrBlank()) {
-                        Logbook.add("DBG", "şifresiz HLS bulundu: ${resolved.take(100)}...")
-                        val m = enc.optJSONObject("format")?.optString("mime_type") ?: ""
-                        val suffix = when { m.contains("mpeg") -> "mp3"; m.contains("opus") || m.contains("ogg") -> "opus"; else -> "m4a" }
-                        return Stream(resolved, suffix, true)
-                    }
-                }
-            }
-            val progUrl = torAll.filter {
-                !it.optString("preset").startsWith("abr") && !it.optBoolean("snipped")
-            }.firstOrNull()?.let { enc ->
-                val encUrl = enc.optString("url")
-                val plainUrl = encUrl.replace(Regex("/(cbc-encrypted-hls|ctr-encrypted-hls)$"), "/progressive")
-                    .replace(Regex("/(cbc-encrypted-hls|ctr-encrypted-hls)\\?"), "/progressive?")
-                if (plainUrl != encUrl) {
-                    var u = plainUrl
-                    if (auth.isNotEmpty()) u += (if ('?' in u) "&" else "?") + "track_authorization=" + auth
-                    runCatching { get(u).optString("url") }.getOrNull()?.takeIf { it.isNotBlank() }
-                } else null
-            }
-            if (progUrl != null) {
-                Logbook.add("DBG", "şifresiz progressive bulundu: ${progUrl.take(100)}...")
-                return Stream(progUrl, "mp3", false)
-            }
-            Logbook.add("DBG", "şifresiz akış bulunamadı, şifreli akışla devam ediliyor")
-        }
         val auth = t.optString("track_authorization")
-        val trs = t.optJSONObject("media")?.optJSONArray("transcodings") ?: throw IOException("SoundCloud: akış yok")
+        val trs = t.optJSONObject("media")?.optJSONArray("transcodings") ?: throw Limited("SoundCloud: akış yok")
         val all = (0 until trs.length()).mapNotNull { trs.optJSONObject(it) }.filter { it.optString("url").isNotEmpty() }
-        if (all.isEmpty()) throw IOException("SoundCloud: bu parça çalınamıyor")
         fun proto(o: JSONObject) = o.optJSONObject("format")?.optString("protocol") ?: ""
         fun mime(o: JSONObject) = o.optJSONObject("format")?.optString("mime_type") ?: ""
-        for (tr in all) Logbook.add("DBG", "transcoding: preset=${tr.optString("preset")} proto=${proto(tr)} mime=${mime(tr)} snipped=${tr.optBoolean("snipped")}")
-        Logbook.add("DBG", "policy=${t.optString("policy")} tor=${Net.torEnabled}")
-        val usable = all.filter {
-            !it.optString("preset").startsWith("abr") &&
-                proto(it).let { p -> p == "progressive" || p.endsWith("hls") }
+        // Tam parça (önizleme değil), şifresiz; "abr_*" uyarlamalı ana listeler bu API ile açılmıyor.
+        val full = all.filter {
+            !it.optBoolean("snipped") && !it.optString("preset").startsWith("abr") && !mime(it).contains("mpegurl") &&
+                proto(it).let { p -> p == "progressive" || p == "hls" }
         }
-        val full = usable.filter { !it.optBoolean("snipped") }
-        val candidates = full.ifEmpty { usable }
-        if (candidates.isEmpty()) throw IOException("SoundCloud: bu parça için çalınabilir akış yok")
-        return resolveStream(candidates, auth)
-    }
-
-    private fun resolveStream(candidates: List<JSONObject>, auth: String): Stream {
-        fun proto(o: JSONObject) = o.optJSONObject("format")?.optString("protocol") ?: ""
-        fun mime(o: JSONObject) = o.optJSONObject("format")?.optString("mime_type") ?: ""
+        if (full.isEmpty()) throw Limited(if (limited(t) != null) blockReason(t) else "SoundCloud: şifresiz tam akış yok")
+        // Önce doğrudan dosya; sonra yüksek kalite (hq > sq), aynı kalitede AAC > MP3 > Opus, bit hızı yüksek olan.
         fun bitrate(o: JSONObject) = Regex("(\\d+)k").find(o.optString("preset"))?.groupValues?.get(1)?.toIntOrNull() ?: 0
         fun codecRank(o: JSONObject) = mime(o).let { m -> when { m.contains("mp4a") || m.contains("mp4") -> 3; m == "audio/mpeg" -> 2; else -> 1 } }
-        val pick = candidates.firstOrNull { proto(it) == "progressive" }
-            ?: candidates.sortedWith(compareByDescending<JSONObject> { it.optString("quality") == "hq" }
+        val pick = full.firstOrNull { proto(it) == "progressive" }
+            ?: full.sortedWith(compareByDescending<JSONObject> { it.optString("quality") == "hq" }
                 .thenByDescending { codecRank(it) }.thenByDescending { bitrate(it) }).first()
         var u = pick.optString("url")
         if (auth.isNotEmpty()) u += (if ('?' in u) "&" else "?") + "track_authorization=" + auth
         val url = get(u).optString("url").ifBlank { throw IOException("SoundCloud: akış adresi alınamadı") }
-        Logbook.add("DBG", "stream url: ${url.take(120)}... proto=${proto(pick)}")
         val m = mime(pick)
         val suffix = when {
             m.contains("mpeg") -> "mp3"
             m.contains("opus") || m.contains("ogg") -> "opus"
             else -> "m4a"
         }
-        return Stream(url, suffix, proto(pick).endsWith("hls"))
+        return Stream(url, suffix, proto(pick) == "hls")
     }
 }

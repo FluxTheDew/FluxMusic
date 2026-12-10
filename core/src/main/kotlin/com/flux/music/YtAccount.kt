@@ -61,10 +61,18 @@ object YtAccount {
     private fun sha1(s: String): String =
         MessageDigest.getInstance("SHA-1").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
+    private fun cookieVal(name: String): String? = cookie.split(';').map { it.trim() }
+        .firstOrNull { it.startsWith("$name=") }?.substringAfter('=')?.takeIf { it.isNotEmpty() }
+
+    /** Sitenin bugünkü biçimi: SAPISIDHASH + 1P / 3P karşılıkları (eksikse YouTube girişsiz sayıyor). */
     private fun auth(): String {
         val id = sapisid() ?: throw IOException("giriş yapılmamış")
         val ts = System.currentTimeMillis() / 1000
-        return "SAPISIDHASH ${ts}_${sha1("$ts $id $ORIGIN")}"
+        fun h(v: String) = "${ts}_${sha1("$ts $v $ORIGIN")}"
+        val parts = mutableListOf("SAPISIDHASH ${h(id)}")
+        cookieVal("__Secure-1PAPISID")?.let { parts.add("SAPISID1PHASH ${h(it)}") }
+        cookieVal("__Secure-3PAPISID")?.let { parts.add("SAPISID3PHASH ${h(it)}") }
+        return parts.joinToString(" ")
     }
 
     @Volatile private var clientVersion: String? = null
@@ -84,7 +92,37 @@ object YtAccount {
         return v
     }
 
+    @Volatile private var refreshedAt = 0L
+
+    /** Google çerezleri tarayıcıda dönüp eskiyince YouTube isteği girişsiz sayar: bunu yakala. */
+    private fun loggedOut(r: JSONObject): Boolean {
+        val arr = r.optJSONObject("responseContext")?.optJSONArray("serviceTrackingParams") ?: return false
+        for (i in 0 until arr.length()) {
+            val ps = arr.optJSONObject(i)?.optJSONArray("params") ?: continue
+            for (j in 0 until ps.length()) ps.optJSONObject(j)?.let { if (it.optString("key") == "logged_in") return it.optString("value") == "0" }
+        }
+        return false
+    }
+
+    /** Tarayıcıdan taze çerez al (en fazla dakikada bir); değiştiyse true. */
+    fun refreshCookie(): Boolean {
+        val f = Platform.freshYtCookie ?: return false
+        if (System.currentTimeMillis() - refreshedAt < 60_000) return false
+        refreshedAt = System.currentTimeMillis()
+        val c = runCatching { f() }.getOrNull() ?: return false
+        if (c == cookie) return false
+        sp.put("cookie", c)
+        Logbook.add("SYS", "YouTube oturumu tarayıcıdan tazelendi")
+        return true
+    }
+
     private fun post(endpoint: String, body: JSONObject, query: String = ""): JSONObject {
+        val r = postOnce(endpoint, JSONObject(body.toString()), query)
+        if (loggedIn && loggedOut(r) && refreshCookie()) return postOnce(endpoint, body, query)
+        return r
+    }
+
+    private fun postOnce(endpoint: String, body: JSONObject, query: String = ""): JSONObject {
         val ver = version()
         body.put(
             "context", JSONObject()
@@ -195,6 +233,52 @@ object YtAccount {
         }
         if ("LM" !in out) out["LM"] = YtList("LM", "Beğenilen müzikler")
         return out.values.toList()
+    }
+
+    // --- hesaba yazma (uygulamada yapılan, music.youtube.com'da da görünsün) ----------------------
+
+    fun rate(videoId: String, like: Boolean) {
+        post(if (like) "like/like" else "like/removelike", JSONObject().put("target", JSONObject().put("videoId", videoId)))
+    }
+
+    /** Yeni (gizli) liste; YouTube liste kimliğini döner. */
+    fun createPlaylist(title: String, videoIds: List<String>): String {
+        val r = post("playlist/create", JSONObject().put("title", title).put("description", "")
+            .put("privacyStatus", "PRIVATE").put("videoIds", JSONArray(videoIds)))
+        return r.optString("playlistId").ifEmpty { throw IOException("YouTube listesi oluşturulamadı") }
+    }
+
+    fun deletePlaylist(listId: String) { post("playlist/delete", JSONObject().put("playlistId", listId)) }
+
+    private fun editList(listId: String, actions: JSONArray) {
+        if (actions.length() == 0) return
+        val r = post("browse/edit_playlist", JSONObject().put("playlistId", listId).put("actions", actions))
+        if (r.optString("status").let { it.isNotEmpty() && it != "STATUS_SUCCEEDED" }) throw IOException("YouTube listesi değiştirilemedi")
+    }
+
+    fun addToPlaylist(listId: String, videoIds: List<String>) = editList(listId, JSONArray().apply {
+        for (v in videoIds) put(JSONObject().put("action", "ACTION_ADD_VIDEO").put("addedVideoId", v).put("dedupeOption", "DEDUPE_OPTION_SKIP"))
+    })
+
+    fun renamePlaylist(listId: String, name: String) = editList(listId, JSONArray().put(JSONObject().put("action", "ACTION_SET_PLAYLIST_NAME").put("playlistName", name)))
+
+    /** Listeden çıkarmak için her öğenin setVideoId'si gerekiyor: listeyi tarayıp bul. */
+    fun removeFromPlaylist(listId: String, videoId: String) {
+        var r = post("browse", JSONObject().put("browseId", "VL$listId"))
+        var pages = 0
+        while (true) {
+            for (it in all(r, "playlistItemData")) {
+                if (it.optString("videoId") == videoId) {
+                    editList(listId, JSONArray().put(JSONObject().put("action", "ACTION_REMOVE_VIDEO")
+                        .put("removedVideoId", videoId).put("setVideoId", it.optString("playlistSetVideoId"))))
+                    return
+                }
+            }
+            val token = first(r, "continuationCommand")?.optString("token")?.ifEmpty { null }
+                ?: first(r, "nextContinuationData")?.optString("continuation")?.ifEmpty { null }
+            if (token == null || ++pages > 50) return
+            r = post("browse", JSONObject().put("continuation", token), "&ctoken=$token&continuation=$token&type=next")
+        }
     }
 
     /** Bir listedeki tüm şarkılar (sayfa sayfa). */
@@ -448,9 +532,23 @@ object YtAccount {
      * YT Music ana sayfası (girişliyse sana özel: Hızlı seçim, Unutulan favoriler…).
      * [{title, rows:Boolean, items:[{kind:"song",…} | {kind:"list", list, title, artist, thumb}]}]
      */
-    fun home(): JSONArray {
+    /**
+     * YT Music ana sayfası. İlk öğe {chips:[{title, params, on}]} (Enerjik, Antrenman… ruh hali düğmeleri);
+     * params verilirse o düğmeye göre süzülmüş ana sayfa gelir.
+     */
+    fun home(params: String? = null): JSONArray {
         val out = JSONArray()
-        var r = post("browse", JSONObject().put("browseId", "FEmusic_home"))
+        val body = JSONObject().put("browseId", "FEmusic_home")
+        if (!params.isNullOrBlank()) body.put("params", params)
+        var r = post("browse", body)
+        val chips = JSONArray()
+        for (c in all(r, "chipCloudChipRenderer")) {
+            val t = text(c.optJSONObject("text"))
+            if (t.isBlank()) continue
+            val p = c.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("params") ?: ""
+            chips.put(JSONObject().put("title", t).put("params", p).put("on", c.optBoolean("isSelected")))
+        }
+        if (chips.length() > 0) out.put(JSONObject().put("chips", chips))
         var pages = 0
         while (true) {
             for (sh in all(r, "musicCarouselShelfRenderer")) {
@@ -465,11 +563,12 @@ object YtAccount {
                     c.optJSONObject("musicResponsiveListItemRenderer")?.let { li ->
                         song(li)?.let { items.put(it.uiJson().put("kind", "song")); rows++ }
                     }
-                    c.optJSONObject("musicTwoRowItemRenderer")?.let { tw -> card(tw)?.let { items.put(it) } }
+                    c.optJSONObject("musicTwoRowItemRenderer")?.let { tw -> card(tw, artists = true)?.let { items.put(it) } }
                 }
                 if (items.length() > 0) out.put(
                     JSONObject().put("title", title)
                         .put("strap", text(head?.optJSONObject("strapline")))
+                        .put("avatar", lastThumb(head?.optJSONObject("thumbnail")))
                         .put("rows", rows * 2 > items.length())
                         .put("items", items)
                 )
@@ -496,7 +595,7 @@ object YtAccount {
                 id = "yt:$vid", title = title,
                 artist = (if (parts.size > 1) parts[1] else parts.firstOrNull() ?: "").removeSuffix(" - Topic"),
                 durationSec = 0, thumb = thumb.ifEmpty { Yt.videoThumb(vid) },
-            ).uiJson().put("kind", "song")
+            ).uiJson().put("kind", "song").put("sub", sub)
         }
         val bid = nav?.optJSONObject("browseEndpoint")?.optString("browseId") ?: ""
         val list = when {

@@ -23,7 +23,9 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: |
+            17
+            21
 
       - uses: gradle/actions/setup-gradle@v4
 
@@ -47,20 +49,24 @@ jobs:
       - name: APK
         run: ./gradlew --no-daemon assembleRelease
 
+      - name: Linux paketi
+        run: ./gradlew --no-daemon -p desktop test distTar
+
       - name: Dosya adı
         run: |
           mkdir -p out
           cp app/build/outputs/apk/release/app-release.apk out/FluxTube-Music.apk
+          cp desktop/build/distributions/FluxTube-Music-linux.tar.gz out/
 
       - uses: actions/upload-artifact@v4
         with:
           name: FluxTube-Music-apk
-          path: out/*.apk
+          path: out/*
 
       - name: Sürüm notu
         run: |
           {
-            echo '**İndir:** aşağıdaki `FluxTube-Music.apk`'
+            echo '**İndir:** Android için `FluxTube-Music.apk`, Linux için `FluxTube-Music-linux.tar.gz` (aç, `./install.sh`)'
             echo
             git log -1 --format=%B | grep -vE '^(Co-Authored-By|Claude-Session):' | sed 's/</\&lt;/g'
           } > notes.md
@@ -76,4 +82,6 @@ jobs:
           target_commitish: ${{ github.sha }}
           make_latest: true
           body_path: notes.md
-          files: out/FluxTube-Music.apk
+          files: |
+            out/FluxTube-Music.apk
+            out/FluxTube-Music-linux.tar.gz
