@@ -80,7 +80,25 @@ class MpvPlayer(private val sock: File) : QueueHost {
 
     // --- başlat ---
 
+    /**
+     * Önceki oturumdan kalan mpv'leri kapat: çekirdek sert kapanırsa (SIGKILL, çökme) mpv
+     * sahipsiz kalıp hem bellek tutuyor hem de bazen ses çalmaya devam ediyordu. Soket adı
+     * fluxtube-mpv-<çekirdek pid>.sock; o pid artık yaşamıyorsa mpv yetimdir.
+     */
+    private fun killOrphans() = runCatching {
+        val rx = Regex("""--input-ipc-server=.*fluxtube-mpv-(\d+)\.sock""")
+        ProcessHandle.allProcesses().forEach { ph ->
+            val args = ph.info().arguments().orElse(null) ?: return@forEach
+            val owner = args.firstNotNullOfOrNull { rx.find(it)?.groupValues?.get(1)?.toLongOrNull() } ?: return@forEach
+            if (owner != ProcessHandle.current().pid() && ProcessHandle.of(owner).map { it.isAlive }.orElse(false) == false) {
+                ph.destroy()
+                Logbook.add("SYS", "eski oturumdan kalan mpv kapatıldı (pid ${ph.pid()})")
+            }
+        }
+    }
+
     fun start() {
+        killOrphans()
         sock.delete()
         // FLUX_MPV_ARGS: ek mpv ayarları (ör. ses kartı olmayan test makinesinde --ao=null).
         val extra = System.getenv("FLUX_MPV_ARGS")?.split(' ')?.filter { it.isNotBlank() } ?: emptyList()
@@ -88,6 +106,8 @@ class MpvPlayer(private val sock: File) : QueueHost {
             listOf(
                 "mpv", "--idle=yes", "--no-video", "--no-terminal", "--ytdl=no", "--no-config",
                 "--input-ipc-server=${sock.absolutePath}",
+                // Ses için büyük önbellek gereksiz (varsayılan 150 MB'a kadar büyüyordu).
+                "--demuxer-max-bytes=16MiB", "--demuxer-max-back-bytes=4MiB",
                 "--user-agent=${Net.UA}",
                 "--http-header-fields=Origin: https://www.youtube.com,Referer: https://www.youtube.com/",
             ) + extra,

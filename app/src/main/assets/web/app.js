@@ -144,6 +144,9 @@
     down: '<path d="M5 9l7 7 7-7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
     up: '<path d="M5 15l7-7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
     vol: '<path d="M4 9.5v5h3.5L12 19V5L7.5 9.5z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+    back: '<path d="M19 12H5.5M11 5.5L4.5 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>',
+    fwd: '<path d="M5 12h13.5M13 5.5l6.5 6.5-6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>',
+    close: '<path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/>',
     mute: '<path d="M4 9.5v5h3.5L12 19V5L7.5 9.5z" fill="currentColor"/><path d="M16 9.5l5 5M21 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   };
   const ico = (n) => '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">' + ICO[n] + "</svg>";
@@ -157,7 +160,8 @@
     ["#pb-prev", "prev"], ["#pb-play", "play"], ["#pb-next", "next"], ["#pb-like", "heart"], ["#pb-more", "more"],
     ["#pb-mute", "vol"], ["#pb-rep", "repeat"], ["#pb-shuf", "shuffle"], ["#pb-open", "up"],
     ["#player-close", "down"], ["#player-more", "more"], ["#sheet-more", "more"], ["#sc-play", "play"],
-    ["#mini-play", "play"], ["#mini-next", "next"]].forEach(([s, n]) => setIco($(s), n));
+    ["#mini-play", "play"], ["#mini-next", "next"], ["#nav-back", "back"], ["#nav-fwd", "fwd"],
+    ["#settings-close", "back"], ["#sheet-back", "back"], ["#lib-q-x", "close"], ["#sc-more", "more"]].forEach(([s, n]) => setIco($(s), n));
 
   // --- sekmeler ----------------------------------------------------------------------
 
@@ -169,7 +173,7 @@
     }
     tab = t;
     $$(".bnav button[data-tab], #topnav button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === t)));
-    if (t === "feed" && DESKTOP) renderFeed();
+    if (t === "feed" && HAS_SC) renderFeed();
     $$(".view").forEach((v) => v.classList.toggle("is-active", v.dataset.view === t));
     if (t === "lib") renderLib();
     if (t === "search") renderSearchState();
@@ -252,11 +256,11 @@
   /** "page": şarkının sayfası (SoundCloud parçasıysa SC parça sayfası); "queue": kapak + sıra. */
   let playerView = "page";
   function openPlayer(view) {
-    playerView = view || (DESKTOP && MODE === "sc" ? "page" : "queue");
+    playerView = view || (HAS_SC && MODE === "sc" ? "page" : "queue");
     if (playerOpen) { renderScPage(); renderMini(); return; }
     playerOpen = true;
     showOver($("#player"));
-    if (DESKTOP) renderScPage();
+    if (HAS_SC) renderScPage();
     renderMini();
     $("#now-page").scrollTop = 0;
   }
@@ -907,7 +911,7 @@
     if (!yt.length && top.length) secs.push({ title: "Hızlı seçim", strap: "en çok dinlediklerin", style: DESKTOP ? "cards" : "grid", items: mine(top), src: DEV_UP });
     yt.forEach((sec, i) => secs.push({
       title: sec.title, strap: sec.strap, avatar: sec.avatar,
-      style: sec.rows ? "rows" : (i === 0 && sec.items.length >= 6 && !DESKTOP ? "grid" : "cards"),
+      style: sec.rows ? "rows" : (i === 0 && sec.items.length >= 6 && !DESKTOP && MODE !== "sc" ? "grid" : "cards"),
       items: sec.items.map((x) => (x.kind === "song" ? known(x) : x)), src: SRC,
     }));
     if (recent.length) secs.push({ title: "Son dinlenenler", strap: "bu " + DEV + "da", style: "cards", items: mine(recent), src: DEV_UP });
@@ -1040,7 +1044,7 @@
   let libGroups = [];
 
   function renderLib() {
-    const scLibOn = DESKTOP && MODE === "sc";
+    const scLibOn = HAS_SC && MODE === "sc";
     $('[data-view="lib"] .page').classList.toggle("is-sclib", scLibOn);
     $("#sclib").hidden = !scLibOn;
     if (scLibOn) { renderScLib(); return; }
@@ -1214,11 +1218,12 @@
   function renderSheet() {
     if (!sh) return;
     $("#sheet-title").textContent = sh.kind === "artist" ? "SANATÇI" : "LİSTE";
-    const desk = DESKTOP && sh.kind === "artist" && !sh.loading;
-    $("#sheet").classList.toggle("is-artist-desk", !!(desk && (sh.shelves || sh.sca)));
+    // SoundCloud profili telefonda da; YT raflı sanatçı sayfası sadece masaüstünde.
+    const desk = sh.kind === "artist" && !sh.loading;
+    $("#sheet").classList.toggle("is-artist-desk", !!(desk && ((DESKTOP && sh.shelves) || sh.sca)));
     $("#sheet").classList.toggle("is-sc-artist", !!(desk && sh.sca));
     if (desk && sh.sca) { renderScArtistDesk(); return; }
-    if (desk && sh.shelves) { renderArtistDesk(); return; }
+    if (desk && DESKTOP && sh.shelves) { renderArtistDesk(); return; }
     $("#sheet-hero").className = "sheet-hero";
     const songs = sh.songs || [];
     const hero = $("#sheet-hero");
@@ -1303,7 +1308,7 @@
       Object.assign(sh, { loading: false, name: d.name || name, thumb: d.thumb || thumb, songs: d.songs || [], lists: d.lists || [], allId: d.all || null, songsTitle: d.songsTitle || "", listsTitle: d.listsTitle || "" });
       // Masaüstü (YouTube): raflar; tıklanabilir öğeler sh.lists'te (şarkılardan sonra) sırayla durur.
       // Masaüstü (SoundCloud): profil sayfası; tıklanabilir öğeleri çizim sırasında sh.lists'e dizer.
-      if (DESKTOP && d.sc) Object.assign(sh, { sca: d.sc, scaTab: "all", songs: [], lists: [] });
+      if (HAS_SC && d.sc) Object.assign(sh, { sca: d.sc, scaTab: "all", songs: [], lists: [] });
       else if (DESKTOP && d.shelves && d.shelves.length) {
         Object.assign(sh, { shelves: d.shelves, banner: d.banner || "", monthly: d.monthly || "", subs: d.subs || "", radio: d.radio || "", shuffle: d.shuffle || "" });
         sh.lists = [].concat(...d.shelves.map((x) => x.items));
@@ -1466,7 +1471,7 @@
   }
   function renderSearch() {
     const el = $("#s-list");
-    if (DESKTOP && (sAll || (MODE === "sc" && sResults.length))) { renderSearchDesk(el); return; }
+    if ((DESKTOP && sAll) || (MODE === "sc" && (sAll || sResults.length))) { renderSearchDesk(el); return; }
     $("#s-sec").innerHTML = sLastQ ? "<b>&gt;</b> “" + esc(sLastQ) + "” · " + sResults.length + " sonuç" : "";
     if (!sResults.length) { el.innerHTML = sLastQ ? '<div class="empty-box">sonuç yok</div>' : ""; return; }
     const byId = new Map(lib.map((s) => [s.id, s]));
@@ -1506,9 +1511,10 @@
     $("#s-sec").innerHTML = "";
     spinner($("#s-spin"), true);
     const mode = MODE;
-    (DESKTOP && f === "all" ? call("searchAll", q, mode) : call("search", q, f, mode)).then((arr) => {
+    const all = f === "all" && (DESKTOP || mode === "sc");
+    (all ? call("searchAll", q, mode) : call("search", q, f, mode)).then((arr) => {
       if (q !== sLastQ || f !== sFilter || mode !== MODE) return;
-      if (DESKTOP && f === "all") {
+      if (all) {
         sAll = arr || {};
         // Tıklanabilir öğeler tek dizide: (YT) üst sonuç + onun şarkıları + diğerleri, (SC) kişiler + parçalar/listeler.
         sResults = mode === "sc" ? (sAll.users || []).slice(0, 1).concat(sAll.items || [])
@@ -2251,7 +2257,7 @@
 
   // === MASAÜSTÜ ==========================================================================================
   // Mod anahtarı (YT Music / SoundCloud), üst çubuk, sol menü, kart okları, akış, alt çalar çubuğu ve
-  // SoundCloud parça sayfası. Hepsi sadece masaüstünde (window.FM_DESKTOP) çalışır.
+  // SoundCloud: parça sayfası, kitaplık, profil, akış. Telefonda da (SC destekleyen köprüyle) çalışır.
 
   const fmtK = (n) => {
     n = Number(n) || 0;
@@ -2299,7 +2305,9 @@
       : { all: "TÜMÜ", songs: "ŞARKILAR", videos: "VİDEOLAR", albums: "ALBÜMLER", artists: "SANATÇILAR", playlists: "LİSTELER" };
     $$("#s-filter button").forEach((b) => { if (lbl[b.dataset.f]) b.textContent = lbl[b.dataset.f]; });
     $$("#s-filter button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.f === sFilter)));
-    if (sc_ && sFilter === "videos") $('#s-filter [data-f="' + (DESKTOP ? "all" : "songs") + '"]').click();
+    // SoundCloud'da "HEPSİ" (telefonda da) varsayılan; YouTube'da telefonda "TÜMÜ" yok.
+    if (sc_ && (sFilter === "videos" || (!DESKTOP && sFilter === "songs" && !sLastQ))) $('#s-filter [data-f="all"]').click();
+    else if (!sc_ && !DESKTOP && sFilter === "all") $('#s-filter [data-f="songs"]').click();
     renderSideLists();
   }
 
@@ -2344,6 +2352,12 @@
   function renderScLib() {
     $$("#sclib-tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.t === scLibTab)));
     const body = $("#sclib-body");
+    if (!sc.loggedIn) {
+      body.innerHTML = '<div class="sclib-login"><p>Beğendiğin parçalar, listelerin ve takip ettiklerin burada görünsün.</p>' +
+        '<button class="btn btn-solid" type="button" id="sclib-login">SoundCloud\'a giriş yap</button></div>';
+      $("#sclib-login").addEventListener("click", () => { openSettings(); openSub("acct"); });
+      return;
+    }
     if (!scLib || Date.now() - scLibAt > 120000) loadScLib();
     if (!scLib) { if (!body.firstChild) body.innerHTML = '<div class="empty-box">yükleniyor…</div>'; return; }
     scLibItems = [];
@@ -2383,7 +2397,7 @@
     });
   }
 
-  if (DESKTOP) {
+  if (HAS_SC) {
     const toTab = (t) => { scLibTab = t; renderScLib(); $('[data-view="lib"] .page').scrollTo({ top: 0 }); };
     $("#sclib-tabs").addEventListener("click", (e) => {
       const b = e.target.closest("[data-t]");
@@ -2510,7 +2524,7 @@
   }
   /** Çalan parçanın kartını güncel tut (konum + ▶/❚❚). */
   function tickSearchCards() {
-    if (!DESKTOP || MODE !== "sc") return;
+    if (!HAS_SC || MODE !== "sc") return;
     $$(".view.is-active .scs-tr, #sheet:not([hidden]) .scs-tr").forEach((c) => {
       const lc = c.classList.contains("scp");
       const cur = lc ? !!(S.cur && (c._tracks || []).some((x) => x.id === S.cur.id)) : S.cur && S.cur.id === c.dataset.id;
@@ -2633,7 +2647,7 @@
       }).catch(() => { const w = $(".scp-wait", card); if (w) w.textContent = "parçalar alınamadı"; });
     });
   }
-  if (DESKTOP) {
+  if (HAS_SC) {
     // Kart içi: ▶ hepsini çal, parçaya dokun → listeyi oradan çal, ＋ sıraya, aç/kapa.
     document.addEventListener("click", (e) => {
       const b = e.target.closest("[data-scp]");
@@ -2740,7 +2754,7 @@
     if (sh && sh.sca && b.scrollTop + b.clientHeight > b.scrollHeight - 900) scaMore();
   }
 
-  if (DESKTOP) {
+  if (HAS_SC) {
     $("#sheet-body").addEventListener("scroll", scaCheck, { passive: true });
     // Sekmeler, takip, paylaş, istasyon: satır tıklamasından önce yakala.
     $("#sheet-list").addEventListener("click", (e) => {
@@ -2777,7 +2791,7 @@
   let feedItems = [];
   let feedAt = 0;
   function renderFeed(force) {
-    if (!DESKTOP) return;
+    if (!HAS_SC) return;
     const el = $("#feed");
     if (!sc.loggedIn) {
       el.innerHTML = '<div class="panel"><div class="panel-head"><h2>AKIŞ</h2></div><p class="mono muted">Akış için SoundCloud hesabınla giriş yap.</p>' +
@@ -2841,7 +2855,7 @@
 
   // --- SoundCloud parça sayfası ---
   const scPage = { id: null, data: null, wave: null, comments: [], busy: false };
-  function scActive() { return DESKTOP && playerView === "page" && S.cur && S.cur.sc; }
+  function scActive() { return HAS_SC && playerView === "page" && S.cur && S.cur.sc; }
 
   function loadScPage(id) {
     if (scPage.id === id) return;
@@ -2926,8 +2940,8 @@
     const frac = S.dur ? S.pos / S.dur : 0;
     const base = h * 0.68;
     const cs = getComputedStyle(document.documentElement);
-    const played = cs.getPropertyValue("--text").trim() || "#fff";
-    const rest = cs.getPropertyValue("--text-3").trim() || "#888";
+    const played = cs.getPropertyValue("--wave-played").trim() || cs.getPropertyValue("--text").trim() || "#fff";
+    const rest = cs.getPropertyValue("--wave-rest").trim() || cs.getPropertyValue("--text-3").trim() || "#888";
     for (let i = 0; i < n; i++) {
       const v = bars.length ? Math.max(0.04, bars[i]) : 0.06;
       const x = i * bw;
@@ -3012,16 +3026,6 @@
       if (mo) { sec.classList.toggle("is-all"); mo.textContent = sec.classList.contains("is-all") ? "Daralt" : "Diğer"; return; }
       hs.scrollBy({ left: Number(ar.dataset.dir) * hs.clientWidth * 0.9, behavior: "smooth" });
     }, true);
-    // Akış
-    $("#feed-refresh").addEventListener("click", () => renderFeed(true));
-    $("#feed").addEventListener("click", (e) => {
-      const p = e.target.closest("[data-play]"), m = e.target.closest("[data-menu]");
-      if (p) {
-        const x = feedItems[Number(p.dataset.play)];
-        if (S.cur && S.cur.id === x.id) FM.toggle(); else enqueue([x], "now");
-        setTimeout(() => { poll(); renderFeed(); }, 150);
-      } else if (m) openSongMenu(feedItems[Number(m.dataset.menu)], { kind: "search" });
-    });
     // Alt çalar çubuğu
     $("#pb-prev").addEventListener("click", () => { FM.prev(); setTimeout(poll, 100); });
     $("#pb-play").addEventListener("click", () => { FM.toggle(); setTimeout(poll, 100); });
@@ -3047,6 +3051,23 @@
       if (v > 0) { lastVol = v; FM.setVolume(0); vol.value = 0; } else { FM.setVolume(lastVol || 100); vol.value = lastVol || 100; }
       setTimeout(poll, 100);
     });
+    // Uygulama gibi dursun, web sayfası izi kalmasın: tarayıcının sağ tık menüsü, resim/bağlantı
+    // sürükleme ve tarayıcı kısayolları (yenile, yazdır, kaydet, kaynak, geliştirici araçları,
+    // yakınlaştırma) kapalı. Yazı alanlarında kes/kopyala/yapıştır kısayolları çalışmaya devam eder.
+    document.addEventListener("contextmenu", (e) => e.preventDefault());
+    document.addEventListener("dragstart", (e) => { if (!e.target.closest || !e.target.closest("[draggable=true]")) e.preventDefault(); });
+    document.addEventListener("keydown", (e) => {
+      const k = (e.key || "").toLowerCase();
+      const ctl = e.ctrlKey || e.metaKey;
+      if (k === "f5" || k === "f12" || k === "f3" || k === "f7" || (e.altKey && (k === "arrowleft" || k === "arrowright" || k === "home"))
+        || (ctl && ["r", "p", "s", "u", "o", "n", "t", "g", "h", "j", "d", "+", "=", "-", "0", "f"].includes(k))
+        || (ctl && e.shiftKey && ["i", "j", "c", "r", "delete"].includes(k))) {
+        e.preventDefault();
+        if (e.altKey && k === "arrowleft") window.fmNav && window.fmNav(-1);
+        if (e.altKey && k === "arrowright") window.fmNav && window.fmNav(1);
+      }
+    }, true);
+    window.addEventListener("wheel", (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
     // Klavye: boşluk çal/duraklat, ←/→ 5 sn (yazı alanında değilken)
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && !e.target.closest("input, textarea")) { window.onBack(); return; }
@@ -3056,6 +3077,21 @@
       else if (e.code === "ArrowLeft" && S.dur) FM.seek(Math.max(0, (S.pos || 0) - 5000));
     });
 
+
+    renderModeUi();
+  }
+  // SoundCloud: akış ve parça sayfası (masaüstü ve telefon).
+  if (HAS_SC) {
+    // Akış
+    $("#feed-refresh").addEventListener("click", () => renderFeed(true));
+    $("#feed").addEventListener("click", (e) => {
+      const p = e.target.closest("[data-play]"), m = e.target.closest("[data-menu]");
+      if (p) {
+        const x = feedItems[Number(p.dataset.play)];
+        if (S.cur && S.cur.id === x.id) FM.toggle(); else enqueue([x], "now");
+        setTimeout(() => { poll(); renderFeed(); }, 150);
+      } else if (m) openSongMenu(feedItems[Number(m.dataset.menu)], { kind: "search" });
+    });
     // SoundCloud parça sayfası
     $("#sc-play").addEventListener("click", () => { FM.toggle(); setTimeout(poll, 100); });
     $("#sc-like").addEventListener("click", () => {
@@ -3100,8 +3136,6 @@
       }).catch((err) => toast("yorum gönderilemedi: " + err.message, true)).finally(() => { inp.disabled = false; });
     });
     window.addEventListener("resize", () => { if (playerOpen) drawWave(); });
-
-    renderModeUi();
   }
 
   renderPrefs();

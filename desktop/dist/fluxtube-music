@@ -253,13 +253,19 @@ def start_mpris(get_url, raise_cb=None, quit_cb=None, own_loop=False):
 def run_webkit():
     import gi
     gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
     gi.require_version("WebKit2", "4.1")
     from gi.repository import Gdk, Gtk, GLib, WebKit2
+    # Wayland'da pencere kimliği (app_id) program adından gelir; .desktop dosyasıyla aynı olsun
+    # ki alt-tab ve görev çubuğu menüdeki ikonu göstersin (yoksa "python3" sanıyordu).
+    GLib.set_prgname("fluxtube-music")
+    GLib.set_application_name("Flux Music")
 
     state = {}
     win = Gtk.Window(title="Flux Music")
     win.set_default_size(1280, 820)
     win.set_wmclass("fluxtube-music", "Flux Music")
+    Gtk.Window.set_default_icon_name("fluxtube-music")
     if os.path.isfile(ICON): win.set_icon_from_file(ICON)
     ctx = WebKit2.WebContext.get_default()
     ctx.set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
@@ -287,6 +293,8 @@ def run_webkit():
             else: v.run_javascript(js, None, None, None)
         return True
     view.connect("button-press-event", mouse_nav)
+    # Tarayıcı izi kalmasın: sağ tık menüsü (Geri, Yeniden yükle, İncele…) hiç açılmaz.
+    view.connect("context-menu", lambda *a: True)
     view.connect("button-release-event", mouse_nav)
 
     def boot():
@@ -333,7 +341,8 @@ def run_browser():
 
 if __name__ == "__main__":
     try:
-        if os.environ.get("FLUX_WINDOW") == "browser": raise ImportError
+        if os.environ.get("FLUX_WINDOW") == "browser": raise ImportError("FLUX_WINDOW=browser")
         run_webkit()
-    except (ImportError, ValueError):
+    except (ImportError, ValueError) as e:
+        print("WebKit penceresi açılamadı, tarayıcıya geçiliyor:", e, file=sys.stderr)
         run_browser()

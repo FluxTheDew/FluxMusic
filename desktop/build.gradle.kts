@@ -19,7 +19,12 @@ dependencies {
 application {
     mainClass.set("com.flux.music.desktop.MainKt")
     // Günlük her zaman UTF-8 (Türkçe harfler bozulmasın).
-    applicationDefaultJvmArgs = listOf("-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-Xmx256m")
+    applicationDefaultJvmArgs = listOf(
+        "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-Xmx256m",
+        // Masaüstü çekirdeği küçük: düşük bellekli çöp toplayıcı, tek derleyici katmanı, küçük yığınlar.
+        "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Xss512k", "-XX:-UsePerfData",
+        "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=30",
+    )
 }
 
 // Sürüm: CI'da APK ile aynı (0.1.<çalıştırma no>), yerelde "dev". Güncelleme denetimi bunu kullanır.
@@ -37,6 +42,7 @@ distributions {
             from("dist/fluxtube-music") { into("bin"); filePermissions { unix("755") } }
             from("dist/install.sh") { filePermissions { unix("755") } }
             from(files("dist/fluxtube-music.desktop", "dist/fluxtube-music.png")) { into("share") }
+            from("dist/icons") { into("share/icons") }
         }
     }
 }

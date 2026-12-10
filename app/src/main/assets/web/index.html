@@ -60,7 +60,7 @@
           <button type="submit">ARA</button>
         </form>
         <div class="seg" id="s-filter">
-          <button type="button" data-f="all" class="only-desktop" aria-pressed="false">TÜMÜ</button>
+          <button type="button" data-f="all" class="sf-all" aria-pressed="false">TÜMÜ</button>
           <button type="button" data-f="songs" aria-pressed="true">ŞARKI</button>
           <button type="button" data-f="videos" aria-pressed="false">VİDEO</button>
           <button type="button" data-f="albums" aria-pressed="false">ALBÜM</button>
@@ -104,7 +104,7 @@
         <div class="sec" id="lib-sec"></div>
         <div class="list" id="lib-list"></div>
         <!-- masaüstü SoundCloud modu: soundcloud.com kitaplığı gibi -->
-        <div class="sclib only-desktop" id="sclib" hidden>
+        <div class="sclib" id="sclib" hidden>
           <nav class="sclib-tabs" id="sclib-tabs">
             <button type="button" data-t="overview">Genel bakış</button>
             <button type="button" data-t="likes">Beğeniler</button>
@@ -146,6 +146,7 @@
 
     <nav class="bnav" role="tablist">
       <button type="button" role="tab" data-tab="home" aria-selected="true"><span class="g">⌂</span>ANA SAYFA</button>
+      <button type="button" role="tab" data-tab="feed" aria-selected="false" class="bn-feed"><span class="g">≋</span>AKIŞ</button>
       <button type="button" role="tab" data-tab="search" aria-selected="false"><span class="g">⌕</span>ARA</button>
       <button type="button" role="tab" data-tab="lib" aria-selected="false"><span class="g">≡</span>KİTAPLIK</button>
       <div class="side-extra only-desktop">
@@ -164,7 +165,7 @@
     </div>
     <div class="page" id="now-page">
         <!-- SoundCloud modu: parça sayfası -->
-        <div class="sc-hero only-desktop" id="sc-hero" hidden>
+        <div class="sc-hero" id="sc-hero" hidden>
           <div class="sc-main">
             <div class="sc-top">
               <button type="button" class="sc-play" id="sc-play" title="çal / duraklat">▶</button>
@@ -194,12 +195,12 @@
           </div>
           <div class="sc-art" id="sc-art"></div>
         </div>
-        <div class="sc-comments only-desktop" id="sc-comments" hidden>
+        <div class="sc-comments" id="sc-comments" hidden>
           <div class="sc-chead"><b id="sc-ccount">0 YORUM</b><span class="muted">en yeni</span></div>
           <div class="spinner" id="sc-cspin"></div>
           <div id="sc-clist"></div>
         </div>
-        <div class="sc-side only-desktop" id="sc-side" hidden>
+        <div class="sc-side" id="sc-side" hidden>
           <div class="sc-user">
             <div class="art sc-avatar" id="sc-uav"></div>
             <div><div class="sc-uname" id="sc-uname">—</div><div class="sc-usub muted" id="sc-usub"></div></div>
