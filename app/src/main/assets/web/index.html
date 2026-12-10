@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-  <title>FluxTube Music</title>
+  <title>Flux Music</title>
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="bg.css" />
   <link rel="icon" href="char/face.png" />
@@ -16,7 +16,7 @@
         <button type="button" role="tab" data-mode="sc" title="SoundCloud"><svg viewBox="0 0 34 16" aria-hidden="true"><g fill="currentColor"><rect x="0" y="9" width="1.6" height="6"/><rect x="2.6" y="7" width="1.6" height="8"/><rect x="5.2" y="5" width="1.6" height="10"/><rect x="7.8" y="6" width="1.6" height="9"/><rect x="10.4" y="3" width="1.6" height="12"/><path d="M13 15V3.2A6.6 6.6 0 0 1 25.4 5.6 4.7 4.7 0 1 1 29 15z"/></g></svg></button>
       </div>
       <button class="me" type="button" id="me" aria-label="profil"><span class="art" id="me-art"></span></button>
-      <span class="brand">FLUX<img class="mascot" src="mascot.gif" alt="" aria-hidden="true">MUSIC</span>
+      <span class="brand">FLUX<b>::</b>MUSIC</span>
       <div class="histnav only-desktop" id="histnav"><button type="button" id="nav-back" title="geri">←</button><button type="button" id="nav-fwd" title="ileri">→</button></div>
       <nav class="topnav only-desktop" id="topnav">
         <button type="button" data-tab="home">Ana Sayfa</button>
@@ -159,7 +159,7 @@
   <div class="over" id="player" hidden>
     <div class="over-head">
       <button class="btn btn-ghost" type="button" id="player-close">⌄</button>
-      <h3><img class="mascot" src="mascot.gif" alt="" aria-hidden="true">ŞU AN ÇALIYOR</h3>
+      <h3>ŞU AN ÇALIYOR</h3>
       <button class="btn btn-ghost" type="button" id="player-more">⋯</button>
     </div>
     <div class="page" id="now-page">
@@ -260,7 +260,7 @@
   <div class="over" id="settings" hidden>
     <div class="over-head">
       <button class="btn btn-ghost" type="button" id="settings-close">←</button>
-      <img class="mascot" src="mascot.gif" alt="" aria-hidden="true"><h3 id="settings-title">AYARLAR</h3>
+      <h3 id="settings-title">AYARLAR</h3>
       <span class="ver" id="ver"></span>
     </div>
       <div class="page">
@@ -274,6 +274,7 @@
           <button type="button" data-open="how"><span class="g">?</span><span class="t"><b>Nasıl çalışır</b><small>sıra, indirme, internetsiz kullanım</small></span><i>›</i></button>
           <button type="button" data-open="log"><span class="g">&gt;_</span><span class="t"><b>Olaylar</b><small>hata kayıtları</small></span><i>›</i></button>
         </div>
+        <div class="set-boy" aria-hidden="true"><img src="fluxboy.webp" alt=""></div>
         <div class="panel sp" data-sp="acct" hidden id="acct-panel">
           <div class="panel-head"><h2><span class="only-mobile">HESAP</span><span class="only-desktop">YOUTUBE MUSIC</span></h2><div class="right"><span class="badge" id="acct-badge">GİRİŞ YOK</span></div></div>
           <div id="acct-out">
@@ -430,7 +431,7 @@
   <div class="sheet" id="sheet" hidden>
     <div class="sheet-head">
       <button class="btn btn-ghost" type="button" id="sheet-back">←</button>
-      <img class="mascot" src="mascot.gif" alt="" aria-hidden="true"><h3 id="sheet-title">LİSTE</h3>
+      <h3 id="sheet-title">LİSTE</h3>
       <button class="btn btn-ghost" type="button" id="sheet-more">⋯</button>
     </div>
     <div class="sheet-body" id="sheet-body">

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""FluxTube Music penceresi: çekirdeği (Java) başlatır, arayüzü kendi penceresinde açar.
+"""Flux Music penceresi: çekirdeği (Java) başlatır, arayüzü kendi penceresinde açar.
 
 WebKitGTK (python-gobject + webkit2gtk-4.1) varsa yerel pencere; yoksa Chromium ailesinden
 biri --app ile; o da yoksa varsayılan tarayıcı. Çekirdek 42 koduyla çıkarsa (güncelleme
 kuruldu) yeniden başlatılır ve pencere yeni adrese gider.
 """
-import os, shutil, signal, subprocess, sys, threading
+import hashlib, json, os, shutil, signal, subprocess, sys, threading, time, urllib.request
+from urllib.parse import urlsplit, parse_qs, quote
 
 HOME = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 CORE = os.path.join(HOME, "bin", "fluxtube-desktop")
@@ -21,7 +22,7 @@ def start_core():
             url = line.split(" ", 1)[1].strip()
             threading.Thread(target=lambda: [None for _ in p.stdout], daemon=True).start()
             return p, url
-    sys.exit("FluxTube çekirdeği başlamadı (kod %s)" % p.wait())
+    sys.exit("Flux Music çekirdeği başlamadı (kod %s)" % p.wait())
 
 
 def stop(p):
@@ -31,16 +32,234 @@ def stop(p):
         except subprocess.TimeoutExpired: p.kill()
 
 
+# --- sistem medya kontrolleri (MPRIS) ------------------------------------------------------
+# Ses mpv'de çalıyor, pencerede değil; bu yüzden masaüstünün medya düğmeleri, bildirim
+# alanı ve kilit ekranı uygulamayı görmüyordu. Burada org.mpris.MediaPlayer2 olarak
+# D-Bus'a kaydolup çekirdeğin durumunu her saniye okuyoruz, komutları çekirdeğe iletiyoruz.
+
+MPRIS_XML = """<node>
+ <interface name="org.mpris.MediaPlayer2">
+  <method name="Raise"/><method name="Quit"/>
+  <property name="CanQuit" type="b" access="read"/>
+  <property name="CanRaise" type="b" access="read"/>
+  <property name="HasTrackList" type="b" access="read"/>
+  <property name="Identity" type="s" access="read"/>
+  <property name="DesktopEntry" type="s" access="read"/>
+  <property name="SupportedUriSchemes" type="as" access="read"/>
+  <property name="SupportedMimeTypes" type="as" access="read"/>
+ </interface>
+ <interface name="org.mpris.MediaPlayer2.Player">
+  <method name="Next"/><method name="Previous"/><method name="Pause"/><method name="PlayPause"/>
+  <method name="Stop"/><method name="Play"/>
+  <method name="Seek"><arg direction="in" name="Offset" type="x"/></method>
+  <method name="SetPosition"><arg direction="in" name="TrackId" type="o"/><arg direction="in" name="Position" type="x"/></method>
+  <method name="OpenUri"><arg direction="in" name="Uri" type="s"/></method>
+  <signal name="Seeked"><arg name="Position" type="x"/></signal>
+  <property name="PlaybackStatus" type="s" access="read"/>
+  <property name="LoopStatus" type="s" access="read"/>
+  <property name="Rate" type="d" access="read"/>
+  <property name="Shuffle" type="b" access="read"/>
+  <property name="Metadata" type="a{sv}" access="read"/>
+  <property name="Volume" type="d" access="read"/>
+  <property name="Position" type="x" access="read"/>
+  <property name="MinimumRate" type="d" access="read"/>
+  <property name="MaximumRate" type="d" access="read"/>
+  <property name="CanGoNext" type="b" access="read"/>
+  <property name="CanGoPrevious" type="b" access="read"/>
+  <property name="CanPlay" type="b" access="read"/>
+  <property name="CanPause" type="b" access="read"/>
+  <property name="CanSeek" type="b" access="read"/>
+  <property name="CanControl" type="b" access="read"/>
+ </interface>
+</node>"""
+
+
+class Mpris:
+    ROOT, PLAYER = "org.mpris.MediaPlayer2", "org.mpris.MediaPlayer2.Player"
+    PATH = "/org/mpris/MediaPlayer2"
+
+    def __init__(self, get_url, raise_cb=None, quit_cb=None):
+        from gi.repository import Gio, GLib
+        self.Gio, self.GLib = Gio, GLib
+        self.get_url, self.raise_cb, self.quit_cb = get_url, raise_cb, quit_cb
+        self.s = {}          # son durum (çekirdekten)
+        self.props = {}      # D-Bus'a verilen son değerler
+        self.pos_at = (0, time.monotonic())
+        self.art = {}
+        self.conn = None
+        self.cache = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "fluxtube-music", "mpris")
+        self.info = Gio.DBusNodeInfo.new_for_xml(MPRIS_XML)
+        Gio.bus_own_name(Gio.BusType.SESSION, "org.mpris.MediaPlayer2.fluxmusic", Gio.BusNameOwnerFlags.NONE,
+                         self._acquired, None, None)
+        threading.Thread(target=self._poll, daemon=True).start()
+
+    # çekirdek
+    def _core(self, name, *args):
+        url = self.get_url()
+        if not url: return None
+        u = urlsplit(url)
+        tok = parse_qs(u.query).get("t", [""])[0]
+        req = urllib.request.Request("%s://%s/fm/%s" % (u.scheme, u.netloc, name), data=json.dumps(list(args)).encode(),
+                                     headers={"X-FM-Token": tok}, method="POST")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.read().decode("utf-8")
+
+    def _send(self, name, *args):
+        def go():
+            try: self._core(name, *args)
+            except Exception: pass
+            time.sleep(0.25)
+            self._refresh()
+        threading.Thread(target=go, daemon=True).start()
+
+    def _art_url(self, cur):
+        """Kapak: çekirdekten indirip dosya olarak ver (masaüstleri file:// adresini her zaman gösterir)."""
+        cid = cur.get("id") or ""
+        if cid in self.art: return self.art[cid]
+        url = self.get_url()
+        path = None
+        try:
+            u = urlsplit(url)
+            with urllib.request.urlopen("%s://%s/art/%s" % (u.scheme, u.netloc, quote(cid, safe="")), timeout=8) as r:
+                data = r.read()
+            if data:
+                os.makedirs(self.cache, exist_ok=True)
+                path = os.path.join(self.cache, hashlib.sha1(cid.encode()).hexdigest() + ".jpg")
+                with open(path, "wb") as f: f.write(data)
+        except Exception:
+            path = None
+        res = ("file://" + path) if path else (cur.get("thumb") or "")
+        if len(self.art) > 200: self.art.clear()
+        self.art[cid] = res
+        return res
+
+    def _poll(self):
+        while True:
+            self._refresh()
+            time.sleep(1)
+
+    def _refresh(self):
+        try:
+            s = json.loads(self._core("state") or "{}")
+        except Exception:
+            return
+        cur = s.get("cur") or None
+        if cur: s["_art"] = self._art_url(cur)
+        self.GLib.idle_add(self._apply, s)
+
+    # D-Bus
+    def _acquired(self, conn, name):
+        self.conn = conn
+        for iface in self.info.interfaces:
+            conn.register_object(self.PATH, iface, self._call, self._get, None)
+
+    def _track_path(self, cur):
+        cid = (cur or {}).get("id")
+        if not cid: return "/org/mpris/MediaPlayer2/TrackList/NoTrack"
+        return "/org/fluxmusic/track/t" + cid.encode().hex()
+
+    def _values(self, s):
+        V = self.GLib.Variant
+        cur = s.get("cur") or None
+        playing = bool(s.get("playing") or (s.get("want") and cur))
+        md = {"mpris:trackid": V("o", self._track_path(cur))}
+        if cur:
+            md["xesam:title"] = V("s", cur.get("title") or "")
+            if cur.get("artist"): md["xesam:artist"] = V("as", [cur["artist"]])
+            dur = s.get("dur") or (cur.get("dur") or 0) * 1000
+            if dur: md["mpris:length"] = V("x", int(dur) * 1000)
+            if s.get("_art"): md["mpris:artUrl"] = V("s", s["_art"])
+        count, index = s.get("count") or 0, s.get("index", -1)
+        return {
+            "PlaybackStatus": V("s", "Playing" if playing else ("Paused" if cur else "Stopped")),
+            "LoopStatus": V("s", {1: "Track", 2: "Playlist"}.get(s.get("repeat"), "None")),
+            "Shuffle": V("b", False),
+            "Rate": V("d", 1.0), "MinimumRate": V("d", 1.0), "MaximumRate": V("d", 1.0),
+            "Metadata": V("a{sv}", md),
+            "Volume": V("d", (s.get("volume") or 0) / 100.0),
+            "CanGoNext": V("b", bool(cur)),
+            "CanGoPrevious": V("b", bool(cur) and (index > 0 or count > 0)),
+            "CanPlay": V("b", bool(cur)), "CanPause": V("b", bool(cur)),
+            "CanSeek": V("b", bool(cur)), "CanControl": V("b", True),
+        }
+
+    def _apply(self, s):
+        old_pos, old_t = self.pos_at
+        was_playing = self.s.get("playing")
+        same = (self.s.get("cur") or {}).get("id") == (s.get("cur") or {}).get("id")
+        self.s = s
+        now = time.monotonic()
+        pos = int(s.get("pos") or 0)
+        self.pos_at = (pos, now)
+        vals = self._values(s)
+        changed = {k: v for k, v in vals.items() if k not in self.props or not self.props[k].equal(v)}
+        self.props = vals
+        if self.conn and changed:
+            self.conn.emit_signal(None, self.PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                                  self.GLib.Variant("(sa{sv}as)", (self.PLAYER, changed, [])))
+        # Kullanıcı sardıysa (beklenen konumdan 2 sn'den fazla sapma) Seeked sinyali.
+        expect = old_pos + ((now - old_t) * 1000 if was_playing else 0)
+        if self.conn and same and abs(pos - expect) > 2000:
+            self.conn.emit_signal(None, self.PATH, self.PLAYER, "Seeked", self.GLib.Variant("(x)", (pos * 1000,)))
+        return False
+
+    def _get(self, conn, sender, path, iface, prop):
+        V = self.GLib.Variant
+        if iface == self.ROOT:
+            return {
+                "CanQuit": V("b", self.quit_cb is not None), "CanRaise": V("b", self.raise_cb is not None),
+                "HasTrackList": V("b", False), "Identity": V("s", "Flux Music"),
+                "DesktopEntry": V("s", "fluxtube-music"),
+                "SupportedUriSchemes": V("as", []), "SupportedMimeTypes": V("as", []),
+            }.get(prop)
+        if prop == "Position":
+            pos, t = self.pos_at
+            if self.s.get("playing"): pos += (time.monotonic() - t) * 1000
+            return V("x", int(pos) * 1000)
+        return (self.props or self._values(self.s)).get(prop)
+
+    def _call(self, conn, sender, path, iface, method, params, inv):
+        a = params.unpack()
+        if method == "Raise" and self.raise_cb: self.GLib.idle_add(self.raise_cb)
+        elif method == "Quit" and self.quit_cb: self.GLib.idle_add(self.quit_cb)
+        elif method == "PlayPause": self._send("toggle")
+        elif method == "Play": self._send("play")
+        elif method in ("Pause", "Stop"): self._send("pause")
+        elif method == "Next": self._send("next")
+        elif method == "Previous": self._send("prev")
+        elif method == "Seek":
+            pos, t = self.pos_at
+            if self.s.get("playing"): pos += (time.monotonic() - t) * 1000
+            self._send("seek", max(0, int(pos + a[0] / 1000)))
+        elif method == "SetPosition":
+            if a[0] == self._track_path(self.s.get("cur")): self._send("seek", max(0, int(a[1] / 1000)))
+        inv.return_value(None)
+
+
+def start_mpris(get_url, raise_cb=None, quit_cb=None, own_loop=False):
+    """MPRIS'i aç; python-gobject yoksa ya da D-Bus oturumu yoksa sessizce vazgeç."""
+    try:
+        import gi
+        gi.require_version("Gio", "2.0")
+        from gi.repository import GLib
+        m = Mpris(get_url, raise_cb, quit_cb)
+        if own_loop: threading.Thread(target=GLib.MainLoop().run, daemon=True).start()
+        return m
+    except Exception as e:
+        print("MPRIS açılamadı:", e, file=sys.stderr)
+        return None
+
+
 def run_webkit():
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("WebKit2", "4.1")
-    from gi.repository import Gtk, GLib, WebKit2
+    from gi.repository import Gdk, Gtk, GLib, WebKit2
 
     state = {}
-    win = Gtk.Window(title="FluxTube Music")
+    win = Gtk.Window(title="Flux Music")
     win.set_default_size(1280, 820)
-    win.set_wmclass("fluxtube-music", "FluxTube Music")
+    win.set_wmclass("fluxtube-music", "Flux Music")
     if os.path.isfile(ICON): win.set_icon_from_file(ICON)
     ctx = WebKit2.WebContext.get_default()
     ctx.set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
@@ -58,6 +277,18 @@ def run_webkit():
         return False
     view.connect("decide-policy", policy)
 
+    # Fare geri/ileri tuşları (8/9): WebKitGTK bunları sayfaya iletmiyor; uygulamanın kendi
+    # geri/ileri düğmelerine bağla. Bırakma olayı da yutulur, iki kez çalışmasın.
+    def mouse_nav(v, ev):
+        if ev.button not in (8, 9): return False
+        if ev.type == Gdk.EventType.BUTTON_PRESS:
+            js = "window.fmNav && window.fmNav(%d)" % (-1 if ev.button == 8 else 1)
+            if hasattr(v, "evaluate_javascript"): v.evaluate_javascript(js, -1, None, None, None, None, None)
+            else: v.run_javascript(js, None, None, None)
+        return True
+    view.connect("button-press-event", mouse_nav)
+    view.connect("button-release-event", mouse_nav)
+
     def boot():
         p, url = start_core()
         state["p"], state["url"] = p, url
@@ -72,6 +303,7 @@ def run_webkit():
     win.connect("destroy", lambda *_: (state.get("p") and stop(state["p"]), Gtk.main_quit()))
     win.show_all()
     boot()
+    start_mpris(lambda: state.get("url"), raise_cb=lambda: (win.present(), False)[1], quit_cb=lambda: (win.destroy(), False)[1])
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     Gtk.main()
     if state.get("p"): stop(state["p"])
@@ -81,8 +313,11 @@ def run_browser():
     exe = next((b for b in ("chromium", "chromium-browser", "google-chrome-stable", "brave", "microsoft-edge-stable", "vivaldi-stable")
                 if shutil.which(b)), None)
     prof = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")), "fluxtube-music", "window")
+    cur = {}
+    start_mpris(lambda: cur.get("url"), own_loop=True)
     while True:
         p, url = start_core()
+        cur["url"] = url
         if exe:
             w = subprocess.Popen([exe, "--user-data-dir=" + prof, "--app=" + url, "--class=fluxtube-music",
                                   "--no-first-run", "--no-default-browser-check", "--window-size=1280,820"])

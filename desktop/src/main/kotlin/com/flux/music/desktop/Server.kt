@@ -135,6 +135,7 @@ class Server(private val webDir: File, private val bridge: Bridge, port: Int) {
         "woff2" -> "font/woff2"
         "gif" -> "image/gif"
         "png" -> "image/png"
+        "webp" -> "image/webp"
         "svg" -> "image/svg+xml"
         else -> "application/octet-stream"
     }

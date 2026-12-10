@@ -1,5 +1,5 @@
 #!/bin/sh
-# FluxTube Music'i bu klasörden kullanıcıya kurar: ~/.local/share/fluxtube-music-app
+# Flux Music'i bu klasörden kullanıcıya kurar: ~/.local/share/fluxtube-music-app
 # Menüye (.desktop) ve ~/.local/bin/fluxtube-music'e ekler. Kaldırmak için: ./install.sh --remove
 set -e
 SRC="$(cd "$(dirname "$0")" && pwd)"
@@ -20,4 +20,4 @@ sed "s|@EXEC@|$DEST/bin/fluxtube-music|" "$DEST/share/fluxtube-music.desktop" > 
 chmod +x "$APPS/fluxtube-music.desktop"
 command -v update-desktop-database >/dev/null && update-desktop-database "$APPS" >/dev/null 2>&1 || true
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q "${ICONS%/256x256/apps}" >/dev/null 2>&1 || true
-echo "kuruldu: menüde 'FluxTube Music' ya da terminalde: fluxtube-music"
+echo "kuruldu: menüde 'Flux Music' ya da terminalde: fluxtube-music"

@@ -17,7 +17,17 @@ import kotlin.concurrent.thread
  * çerezleri, SoundCloud'da oauth_token.
  */
 class LoginActivity : Activity() {
-    companion object { const val SERVICE = "service" }
+    companion object {
+        const val SERVICE = "service"
+        /**
+         * Telefon tarayıcısı kimliğiyle SoundCloud mobil siteye (m.soundcloud.com) yönlendiriyor ve
+         * oturum oauth_token çerezine düşmeyebiliyor; masaüstü sitesi bu çerezi kesin yazıyor
+         * (masaüstü uygulaması da aynı çerezi okuyor). Bu yüzden giriş sayfası masaüstü gibi açılır.
+         */
+        private const val DESKTOP_UA =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        private val SC_HOSTS = listOf("https://soundcloud.com", "https://m.soundcloud.com", "https://secure.soundcloud.com", "https://api-v2.soundcloud.com")
+    }
 
     private lateinit var web: WebView
     private var done = false
@@ -35,7 +45,14 @@ class LoginActivity : Activity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             // Google, gömülü tarayıcı işaretini ("; wv") görünce girişi reddedebiliyor.
-            settings.userAgentString = settings.userAgentString.replace("; wv", "")
+            settings.userAgentString = if (sc) DESKTOP_UA else settings.userAgentString.replace("; wv", "")
+            if (sc) {
+                // Masaüstü sitesi telefonda sığsın diye.
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
+                settings.builtInZoomControls = true
+                settings.displayZoomControls = false
+            }
             cm.setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String) {
@@ -81,8 +98,10 @@ class LoginActivity : Activity() {
 
     private fun checkSc(cm: CookieManager) {
         if (done) return
-        val token = cm.getCookie("https://soundcloud.com")?.split(";")?.map { it.trim() }
-            ?.firstOrNull { it.startsWith("oauth_token=") }?.substringAfter("=")?.takeIf { it.isNotEmpty() } ?: return
+        val token = SC_HOSTS.asSequence().mapNotNull { cm.getCookie(it) }
+            .flatMap { c -> c.split(";").map { it.trim() } }
+            .firstOrNull { it.startsWith("oauth_token=") && it.length > "oauth_token=".length }
+            ?.substringAfter("=") ?: return
         done = true
         cm.flush()
         // Doğrulama ağ isteği: ana iş parçacığında olmaz.

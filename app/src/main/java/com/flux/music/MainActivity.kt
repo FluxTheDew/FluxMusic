@@ -228,7 +228,7 @@ class MainActivity : Activity() {
             append(lines)
         }
         AlertDialog.Builder(this)
-            .setTitle("FluxTube Music · teşhis")
+            .setTitle("Flux Music · teşhis")
             .setMessage(text)
             .setPositiveButton("GÜNCELLE") { _, _ ->
                 Updater.check(this)

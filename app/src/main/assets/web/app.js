@@ -18,9 +18,6 @@
   const HAS_SC = DESKTOP || !!(window.FM && window.FM.scAccount);
   if (DESKTOP) {
     document.documentElement.classList.add("desktop");
-    // Maskot yok: logo ULL-DPI'deki gibi FLUX::MUSIC.
-    const br = document.querySelector(".topbar .brand");
-    if (br) br.innerHTML = "FLUX<b>::</b>MUSIC";
   }
   const DEV = DESKTOP ? "bilgisayar" : "telefon";
   const DEV_UP = DESKTOP ? "BİLGİSAYAR" : "TELEFON";
@@ -2988,7 +2985,13 @@
     });
     $("#nav-fwd").addEventListener("click", () => { if (fwdStack.length) { openSheet(fwdStack.pop(), true); renderSideLists(); } });
     // Fare geri/ileri tuşları
-    window.addEventListener("mouseup", (e) => { if (e.button === 3) $("#nav-back").click(); if (e.button === 4) $("#nav-fwd").click(); });
+    // (Linux penceresi bu tuşları sayfaya iletmiyor; orada pencere window.fmNav'ı çağırıyor.)
+    window.fmNav = (dir) => $(dir < 0 ? "#nav-back" : "#nav-fwd").click();
+    window.addEventListener("mouseup", (e) => {
+      if (e.button !== 3 && e.button !== 4) return;
+      e.preventDefault();
+      window.fmNav(e.button === 3 ? -1 : 1);
+    });
     // Sol menü
     $("#side-new").addEventListener("click", () => ask("YENİ LİSTE", "", (name) => { FM.createPlaylist(name, "[]"); toast("≡ oluşturuldu: " + name); renderSideLists(); }));
     $("#side-lists").addEventListener("click", (e) => {

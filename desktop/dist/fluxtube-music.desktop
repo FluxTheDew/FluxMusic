@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=FluxTube Music
+Name=Flux Music
 GenericName=Müzik çalar
 Comment=YouTube Music ve SoundCloud çalar, internetsiz dinleme
 Exec=@EXEC@ %U
