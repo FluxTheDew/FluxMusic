@@ -33,10 +33,13 @@ static class Program
     [DllImport("user32.dll")]
     static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
 
-    public static readonly uint ShowMsg = RegisterWindowMessage("FluxMusic.Show");
+    // FLUX_INSTANCE: ikinci, bağımsız bir kopya (geliştirme / deneme). Kurulu uygulama açıkken
+    // ayrı pencere, ayrı tarayıcı verisi; kitaplık için --data ile ayrı klasör ver.
+    static readonly string Instance = Environment.GetEnvironmentVariable("FLUX_INSTANCE") ?? "";
+    public static readonly uint ShowMsg = RegisterWindowMessage("FluxMusic.Show" + Instance);
     public static readonly string Home = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
     public static readonly string Local = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FluxMusic");
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FluxMusic" + Instance);
 
     [STAThread]
     static int Main(string[] args)
@@ -51,7 +54,7 @@ static class Program
         }
 
         bool first;
-        using (var one = new Mutex(true, "FluxMusic.Window", out first))
+        using (var one = new Mutex(true, "FluxMusic.Window" + Instance, out first))
         {
             if (!first)
             {
