@@ -239,7 +239,7 @@ class PlaybackService : MediaSessionService() {
         val ids = queueIds()
         val prev = lastIds.toSet()
         lastIds = ids
-        val first = ids.firstOrNull { it.startsWith("yt:") }
+        val first = ids.firstOrNull(Suggestions::isSeed)
         if (first != anchor) {
             anchor = first
             pending.clear(); shown.clear(); fromSuggest.clear()
@@ -251,12 +251,12 @@ class PlaybackService : MediaSessionService() {
         val pendingIds = pending.map { it.id }.toSet()
         val added = ids.filter { it !in prev }
         added.filter { it in pendingIds }.forEach { fromSuggest.add(it) }
-        val userAdded = added.filter { it.startsWith("yt:") && it !in pendingIds && it !in fromSuggest }
+        val userAdded = added.filter { Suggestions.isSeed(it) && it !in pendingIds && it !in fromSuggest }
         val have = ids.toSet()
         if (pending.removeAll { it.id in have }) publish()
         if (userAdded.isNotEmpty() && prev.isNotEmpty()) {
             // Kendi eklediğin şarkılar: önerileri onlara (ve çalana) göre tazele.
-            val cur = player.currentMediaItem?.mediaId?.takeIf { it.startsWith("yt:") }
+            val cur = player.currentMediaItem?.mediaId?.takeIf(Suggestions::isSeed)
             fetch((userAdded.takeLast(2) + listOfNotNull(cur)).distinct(), replace = true)
             return
         }
@@ -268,9 +268,10 @@ class PlaybackService : MediaSessionService() {
 
     /** Öneri tohumu: çalan şarkı + sıradan rastgele birkaç YouTube şarkısı. */
     private fun seeds(): List<String> {
-        val yt = queueIds().filter { it.startsWith("yt:") }
-        val cur = player.currentMediaItem?.mediaId?.takeIf { it.startsWith("yt:") }
-        return (listOfNotNull(cur) + yt.shuffled()).distinct().take(3)
+        val cur = player.currentMediaItem?.mediaId?.takeIf(Suggestions::isSeed)
+        val src = (cur ?: anchor)?.substringBefore(':') ?: "yt"
+        val same = queueIds().filter { it.startsWith("$src:") }
+        return (listOfNotNull(cur) + same.shuffled()).distinct().take(3)
     }
 
     fun canSkipToSuggestion() = radioOn() && !player.hasNextMediaItem() && player.mediaItemCount > 0
@@ -284,7 +285,7 @@ class PlaybackService : MediaSessionService() {
 
     /** ↻: farklı tohumlarla yeni öneriler (gösterilmişleri atlayarak). */
     fun refreshSuggestions() {
-        if (anchor == null) anchor = queueIds().firstOrNull { it.startsWith("yt:") }
+        if (anchor == null) anchor = queueIds().firstOrNull(Suggestions::isSeed)
         pending.forEach { shown.add(it.id) }
         pending.clear()
         publish()
@@ -329,10 +330,11 @@ class PlaybackService : MediaSessionService() {
         Thread {
             try {
                 var newChips: JSONArray? = null
-                val lists = if (chip != null) {
+                val lists = if (chip != null && seedIds.first().startsWith("yt:")) {
                     listOf(YtAccount.radioPanel(seedIds.first().removePrefix("yt:"), chip).optJSONArray("songs") ?: JSONArray())
                 } else seedIds.mapIndexedNotNull { i, sid ->
                     runCatching {
+                        if (sid.startsWith("sc:")) return@runCatching Sc.related(sid.removePrefix("sc:"))
                         val r = YtAccount.radioPanel(sid.removePrefix("yt:"))
                         if (i == 0) newChips = r.optJSONArray("chips")
                         r.optJSONArray("songs") ?: JSONArray()
@@ -345,7 +347,7 @@ class PlaybackService : MediaSessionService() {
                 for (k in 0 until max) for (l in lists) {
                     val o = l.optJSONObject(k) ?: continue
                     val id = o.optString("id")
-                    if (!id.startsWith("yt:") || id in exclude || id in seedIds || !seen.add(id)) continue
+                    if (!Suggestions.isSeed(id) || id in exclude || id in seedIds || !seen.add(id)) continue
                     merged.add(toSong(o))
                 }
                 handler.post {

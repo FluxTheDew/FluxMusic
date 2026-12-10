@@ -12,7 +12,9 @@ import kotlin.concurrent.thread
  * Masaüstü güncelleme: GitHub Releases'taki son sürümde bu sistemin paketi varsa indirir ve
  * çekirdeği 42 koduyla kapatır; pencere başlatıcı bunu görüp yenisini açar. Kitaplık ayrı
  * klasörde, dokunulmaz.
- * - Linux (FluxTube-Music-linux.tar.gz): kurulu klasörün (lib/, bin/, web/, share/) üstüne açılır.
+ * - Linux (FluxTube-Music-linux.tar.gz): <kurulum>/.update içine açılır, çekirdek kapanırken
+ *   lib/, bin/, web/, share/ üstüne konur (çalışırken jar'lar değiştirilmez).
+ * - Ayarlarda "otomatik güncelle" açıksa (varsayılan) yeni sürüm kendiliğinden indirilir.
  * - Windows (FluxTube-Music-windows.zip): çalışan dosyaların üstüne yazılamadığı için paket
  *   kurulu klasördeki update-new/ içine açılır; çekirdek kapanınca FluxMusic.exe yerine taşır.
  */
@@ -20,6 +22,7 @@ object Updater {
     private const val API = "https://api.github.com/repos/FluxTheDew/FluxMusic/releases/latest"
     private val ASSET = if (Desktop.windows) "FluxTube-Music-windows.zip" else "FluxTube-Music-linux.tar.gz"
     const val RESTART = 42
+    private const val STAGE = ".update"
 
     @Volatile var phase = "idle" // idle | checking | latest | available | downloading | installing | ready | error
     @Volatile var latest = ""
@@ -27,6 +30,8 @@ object Updater {
     @Volatile var progress = 0.0
     @Volatile var error: String? = null
     @Volatile private var url = ""
+    /** Son kurulum kendiliğinden yapıldı: arayüz yeniden başlatmayı kullanıcıya bırakır. */
+    @Volatile var auto = false
 
     lateinit var current: String
 
@@ -50,7 +55,20 @@ object Updater {
 
     fun json(): JSONObject = JSONObject().put("phase", phase).put("current", current).put("latest", latest)
         .put("notes", notes).put("progress", progress).put("error", error ?: JSONObject.NULL)
-        .put("canInstall", home?.let { writable(it) } == true)
+        .put("canInstall", home?.let { writable(it) } == true).put("auto", auto)
+
+    private val autoOn get() = com.flux.music.Prefs.get("autoUpdate") == "true" && current != "dev" && home?.let { writable(it) } == true
+
+    /** Otomatik güncelleme: açılıştan biraz sonra ve 6 saatte bir kontrol; yeni sürüm varsa indirip kurar. */
+    fun startAuto() {
+        thread(isDaemon = true, name = "update-auto") {
+            Thread.sleep(8_000)
+            while (true) {
+                if (autoOn && phase in setOf("idle", "latest", "error") && com.flux.music.Net.online()) check()
+                Thread.sleep(6 * 3600_000L)
+            }
+        }
+    }
 
     fun check() {
         if (phase in setOf("checking", "downloading", "installing", "ready")) return
@@ -70,14 +88,16 @@ object Updater {
                     if (it.optString("name") == ASSET) url = it.optString("browser_download_url")
                 }
                 phase = if (url.isNotEmpty() && newer(latest, current)) "available" else "latest"
+                if (phase == "available" && autoOn) { Logbook.add("SYS", "yeni sürüm $latest ▸ otomatik indiriliyor"); install(auto = true) }
             } catch (e: Exception) {
                 error = e.message ?: e.javaClass.simpleName; phase = "error"
             }
         }
     }
 
-    fun install() {
+    fun install(auto: Boolean = false) {
         if (phase != "available" && phase != "error") return
+        this.auto = auto
         val dir = home
         if (dir == null || !writable(dir)) { error = "kurulu klasöre yazılamıyor; yeni sürümü elle indir"; phase = "error"; return }
         if (url.isEmpty()) return check()
@@ -101,9 +121,9 @@ object Updater {
                     }
                 }
                 phase = "installing"
-                if (Desktop.windows) stage(tar, dir) else apply(tar, dir)
+                if (Desktop.windows) stage(tar, dir) else stageLinux(tar, dir)
                 phase = "ready"
-                Logbook.add("SYS", "güncelleme $latest kuruldu ▸ yeniden başlatılıyor")
+                Logbook.add("SYS", "güncelleme $latest kuruldu" + if (auto) " ▸ yeniden başlatınca geçer" else " ▸ yeniden başlatılıyor")
             } catch (e: Exception) {
                 error = e.message ?: e.javaClass.simpleName; phase = "error"
             } finally {
@@ -112,21 +132,36 @@ object Updater {
         }
     }
 
-    /** İndirilen paketi kurulu klasörün üstüne aç (eski lib/ ve web/ silinir). */
-    fun apply(tar: File, dir: File) {
-        val x = kotlin.io.path.createTempDirectory("flux-x").toFile()
+    /**
+     * İndirilen paketi kurulu klasörün yanında bekletir (<kurulum>/.update). Çalışan uygulamanın
+     * dosyalarına dokunulmaz: değiştirilen jar'lar açık oturumu bozar. Uygulama kapanırken
+     * [applyStaged] yerine koyar; yeniden başlatınca ya da bir sonraki açılışta yeni sürüm gelir.
+     */
+    fun stageLinux(tar: File, dir: File) {
+        val st = File(dir, STAGE)
+        st.deleteRecursively()
+        st.mkdirs()
+        val p = ProcessBuilder("tar", "-xzf", tar.absolutePath, "-C", st.absolutePath).redirectErrorStream(true).start()
+        val msg = p.inputStream.bufferedReader().readText()
+        if (p.waitFor() != 0) { st.deleteRecursively(); throw IOException("açılamadı: $msg") }
+        val root = st.listFiles()?.singleOrNull { it.isDirectory }
+        if (root == null || !File(root, "lib").isDirectory || !File(root, "bin/fluxtube-desktop").isFile) {
+            st.deleteRecursively(); throw IOException("paket bozuk")
+        }
+    }
+
+    /** Bekleyen güncellemeyi kur (eski lib/ ve web/ silinir). Kapanırken çağrılır. */
+    fun applyStaged(target: File? = home) {
+        val dir = target ?: return
+        val st = File(dir, STAGE)
+        val root = st.listFiles()?.singleOrNull { it.isDirectory } ?: return
         try {
-            val p = ProcessBuilder("tar", "-xzf", tar.absolutePath, "-C", x.absolutePath).redirectErrorStream(true).start()
-            val msg = p.inputStream.bufferedReader().readText()
-            if (p.waitFor() != 0) throw IOException("açılamadı: $msg")
-            val root = x.listFiles()?.singleOrNull { it.isDirectory } ?: throw IOException("paket boş")
-            if (!File(root, "lib").isDirectory || !File(root, "bin/fluxtube-desktop").isFile) throw IOException("paket bozuk")
             for (d in listOf("lib", "web")) File(dir, d).deleteRecursively()
             root.copyRecursively(dir, overwrite = true)
             File(dir, "bin").listFiles()?.forEach { it.setExecutable(true) }
             File(dir, "install.sh").setExecutable(true)
         } finally {
-            x.deleteRecursively()
+            st.deleteRecursively()
         }
     }
 

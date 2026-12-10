@@ -47,6 +47,9 @@ fun main(args: Array<String>) {
         if (Desktop.windows) "\\\\.\\pipe\\fluxtube-mpv-$pid" else File(runtime, "fluxtube-mpv-$pid.sock").absolutePath,
     )
     player.start()
+    DiscordRpc(player).start()
+    Updater.current = Main::class.java.`package`?.implementationVersion ?: "dev"
+    Updater.startAuto()
 
     val version = Main::class.java.`package`?.implementationVersion ?: "dev"
     val server = Server(web, Bridge(player, version), arg("--port")?.toInt() ?: 0)
@@ -57,6 +60,8 @@ fun main(args: Array<String>) {
         Downloads.cancelAll()
         player.stop()
         server.stop()
+        // İndirilmiş güncelleme kapanırken yerine konur (çalışırken jar'lar değiştirilmez).
+        runCatching { Updater.applyStaged() }.onFailure { System.err.println("güncelleme kurulamadı: ${it.message}") }
     })
     println("FLUX_READY http://127.0.0.1:${server.port}/?t=${server.token}")
     System.out.flush()

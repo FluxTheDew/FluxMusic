@@ -18,6 +18,16 @@ object Prefs {
         "volume" to "100",        // masaüstü: ses düzeyi (mpv, 0–130)
         "mode" to "yt",           // masaüstü: arayüz modu yt | sc
         "startMode" to "last",    // masaüstü: açılışta last (en son kullanılan) | yt | sc
+        "autoUpdate" to "true",   // masaüstü: yeni sürümü kendiliğinden indirip kur
+        // masaüstü: Discord'da "dinliyor" durumu
+        "discord" to "true",
+        "discordAppId" to "",     // Discord geliştirici portalındaki "Flux Music" uygulamasının kimliği
+        "discordTitle" to "true", // şarkı adını göster
+        "discordArtist" to "true", // sanatçıyı göster
+        "discordCover" to "true", // kapağı göster
+        "discordButton" to "true", // "YouTube Music'te / SoundCloud'da dinle" düğmesi
+        "discordPaused" to "false", // duraklatınca da göster
+        "discordStatus" to "app", // üye listesinde "… dinliyor": app | title | artist
     )
 
     fun init() {

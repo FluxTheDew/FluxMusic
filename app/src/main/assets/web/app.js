@@ -287,7 +287,7 @@
   function openSub(k) {
     setPage = k;
     const t = $('#set-menu [data-open="' + k + '"] b');
-    $("#settings-title").textContent = t ? t.textContent.toLocaleUpperCase("tr") : "AYARLAR";
+    $("#settings-title").textContent = t ? (t.closest("button").dataset.title || t.textContent.toLocaleUpperCase("tr")) : "AYARLAR";
     $("#set-menu").hidden = true;
     $$("#settings .sp").forEach((p) => { p.hidden = p.dataset.sp !== k; });
     const p = $('#settings .sp[data-sp="' + k + '"]');
@@ -298,6 +298,7 @@
     if (k === "local") renderDirs();
     if (k === "acct") { renderAccount(); renderSc(); }
     if (k === "anim") renderAnim();
+    if (k === "discord") pollDiscord();
   }
   function showSetMenu(animate) {
     setPage = null;
@@ -1875,7 +1876,21 @@
       $$("button", seg).forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === v)));
     });
     $$("[data-pref-switch]").forEach((sw) => sw.setAttribute("aria-checked", String(prefs[sw.dataset.prefSwitch] === "true")));
+    const dc = $("#dc-appid");
+    if (dc && document.activeElement !== dc) dc.value = prefs.discordAppId || "";
   }
+  /** Discord bağlantı durumu (masaüstü): ayar sayfası açıkken yenilenir. */
+  function pollDiscord() {
+    if (!settingsOpen || setPage !== "discord" || typeof FM.discordStatus !== "function") return;
+    $("#dc-badge").textContent = safe(() => FM.discordStatus(), "—");
+    setTimeout(pollDiscord, 1500);
+  }
+  $("#dc-appid").addEventListener("change", (e) => {
+    const v = e.target.value.replace(/\D/g, "");
+    e.target.value = v;
+    prefs.discordAppId = v;
+    FM.setPref("discordAppId", v);
+  });
   $$("[data-pref]").forEach((seg) => seg.addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b) return;
@@ -1954,12 +1969,13 @@
     if (!u) return;
     const btn = $("#upd-install");
     const cur = "kurulu: <b>v" + esc(u.current) + "</b>";
-    btn.hidden = !(u.phase === "available" || (u.phase === "error" && u.latest));
-    btn.textContent = "İNDİR VE KUR " + (u.latest || "");
+    btn.hidden = !(u.phase === "available" || u.phase === "ready" || (u.phase === "error" && u.latest));
+    btn.textContent = u.phase === "ready" ? "YENİDEN BAŞLAT VE GÜNCELLE" : "İNDİR VE KUR " + (u.latest || "");
     $("#upd-bar").hidden = !(u.phase === "downloading" || u.phase === "installing");
     $("#upd-fill").style.width = Math.round((u.progress || 0) * 100) + "%";
-    $("#upd-badge").hidden = u.phase !== "available";
-    $("#sm-upd").innerHTML = "kurulu v" + esc(u.current) + (u.phase === "available" ? ' · yeni: <b class="red">' + esc(u.latest) + "</b>" : "");
+    const fresh = u.phase === "available" || u.phase === "ready";
+    $("#upd-badge").hidden = !fresh;
+    $("#sm-upd").innerHTML = "kurulu v" + esc(u.current) + (fresh ? ' · yeni: <b class="red">' + esc(u.latest) + "</b>" : "");
     $("#upd-check").disabled = u.phase === "checking" || u.phase === "downloading";
     const notes = $("#upd-notes");
     notes.hidden = !(u.phase === "available" && u.notes);
@@ -1970,17 +1986,18 @@
       latest: cur + " · <b>güncel</b>" + (u.latest ? " (son: " + esc(u.latest) + ")" : ""),
       available: cur + " · yeni sürüm <b class=\"red\">" + esc(u.latest) + "</b>",
       downloading: cur + " · indiriliyor %" + Math.round((u.progress || 0) * 100),
-      installing: cur + " · kurulum penceresi açılıyor…",
+      installing: cur + " · kuruluyor…",
+      ready: cur + " · <b class=\"red\">" + esc(u.latest) + "</b> indirildi, yeniden başlatınca geçer",
       error: cur + " · <span class=\"red\">" + esc(u.error || "hata") + "</span>",
     }[u.phase] || cur;
     // Sekmede küçük kırmızı nokta: yeni sürüm var.
     const t = $("#gear");
     let dot = t.querySelector(".upd");
-    if (u.phase === "available" && !dot) { dot = document.createElement("span"); dot.className = "upd"; t.appendChild(dot); }
-    if (u.phase !== "available" && dot) dot.remove();
+    if (fresh && !dot) { dot = document.createElement("span"); dot.className = "upd"; t.appendChild(dot); }
+    if (!fresh && dot) dot.remove();
   }
   // Açılışta: yeni sürüm varsa ekranda sor (şimdi güncelle / sonra). "Sonra" bu açılış için.
-  let updAsked = false, updModal = null;
+  let updAsked = false, updModal = null, readyAsked = false;
   function updatePrompt() {
     const u = S.update;
     if (!u) return;
@@ -1989,7 +2006,24 @@
       return;
     }
     if (updModal && u.phase === "error") { $(".upd-p", updModal).textContent = "hata: " + (u.error || "?"); $("[data-ok]", updModal).hidden = false; $("[data-ok]", updModal).textContent = "TEKRAR DENE"; return; }
-    if (u.phase === "ready") {
+    if (u.phase === "ready" && u.auto && !updModal) {
+      // Arka planda kendiliğinden kuruldu: yeniden başlatmayı sor (bir kez).
+      if (readyAsked) return;
+      readyAsked = true;
+      const m = document.createElement("div");
+      m.className = "modal";
+      m.innerHTML = '<div class="modal-box upd-box"><h3>GÜNCELLEME HAZIR: ' + esc(u.latest) + '</h3>' +
+        '<p class="panel-desc" style="margin:0">Yeni sürüm indirildi. Şimdi yeniden başlatabilir ya da sonra kapatıp açınca geçmesini bekleyebilirsin.</p>' +
+        (u.notes ? '<pre class="upd-n">' + esc(u.notes.slice(0, 600)) + "</pre>" : "") +
+        '<div class="row-btns"><button class="btn btn-ghost" type="button" data-x>SONRA</button><button class="btn btn-solid" type="button" data-ok>YENİDEN BAŞLAT</button></div></div>';
+      m.addEventListener("click", (e) => {
+        if (e.target.closest("[data-ok]")) { closeModal(m); toast("yeniden başlatılıyor…"); FM.restartApp(); }
+        else if (e.target.closest("[data-x]")) closeModal(m);
+      });
+      document.body.appendChild(m);
+      return;
+    }
+    if (u.phase === "ready" && !u.auto) {
       if (updModal) closeModal(updModal);
       updModal = null;
       toast("güncellendi, yeniden başlatılıyor…");
@@ -1998,6 +2032,7 @@
       return;
     }
     if (updAsked || u.phase !== "available" || (DESKTOP && u.canInstall === false)) return;
+    if (DESKTOP && prefs.autoUpdate === "true") return; // otomatik güncelleme kendisi indirip kuruyor
     updAsked = true;
     const m = document.createElement("div");
     m.className = "modal";
@@ -2023,7 +2058,10 @@
     if (!S.online) { toast("internet yok", true); return; }
     FM.checkUpdate(); setTimeout(poll, 150);
   });
-  $("#upd-install").addEventListener("click", () => { FM.installUpdate(); setTimeout(poll, 150); });
+  $("#upd-install").addEventListener("click", () => {
+    if (S.update && S.update.phase === "ready") { toast("yeniden başlatılıyor…"); FM.restartApp(); return; }
+    FM.installUpdate(); setTimeout(poll, 150);
+  });
 
   // --- animasyon ayarları ------------------------------------------------------------------------
 
@@ -2875,8 +2913,10 @@
   let volDrag = false, pbSeekDrag = false;
   function renderBar(c, playing) {
     setIco($("#pb-play"), playing ? "pause" : "play");
-    $("#pb-time").textContent = fmt((S.pos || 0) / 1000) + " / " + fmt((S.dur || 0) / 1000);
-    if (!pbSeekDrag) $("#pb-seek").value = S.dur ? Math.round((S.pos / S.dur) * 1000) : 0;
+    // Akış süreyi henüz bildirmediyse şarkının kayıtlı süresi: çizgi yine ilerlesin.
+    const dur = S.dur || (c.dur || 0) * 1000;
+    $("#pb-time").textContent = fmt((S.pos || 0) / 1000) + " / " + fmt(dur / 1000);
+    if (!pbSeekDrag) $("#pb-seek").value = dur ? Math.min(1000, Math.round(((S.pos || 0) / dur) * 1000)) : 0;
     $("#pb-seek").style.setProperty("--p", ($("#pb-seek").value / 10) + "%");
     const known = lib.find((x) => x.id === c.id);
     const liked = c.sc ? !!(scPage.data && scPage.data.id === c.id ? scPage.data.liked : known && known.liked) : !!(known && known.liked);

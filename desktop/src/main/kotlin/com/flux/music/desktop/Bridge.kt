@@ -105,6 +105,7 @@ class Bridge(private val player: MpvPlayer, private val version: String) {
         return when (name) {
             "version" -> str(version)
             "state" -> str(state())
+            "discordStatus" -> str(DiscordRpc.status)
             "queue" -> str(JSONArray().apply {
                 for (id in player.queueIds) put(Library.get(id)?.uiJson() ?: JSONObject().put("id", id).put("title", id).put("artist", ""))
             }.toString())

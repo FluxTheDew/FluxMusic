@@ -37,7 +37,10 @@ class CoreTest {
         try {
             File(dir, "lib").mkdirs(); File(dir, "lib/old-0.1.1.jar").writeText("x")
             File(dir, "keep.txt").writeText("k")
-            com.flux.music.desktop.Updater.apply(tar, dir)
+            com.flux.music.desktop.Updater.stageLinux(tar, dir)
+            assertTrue(File(dir, "lib/old-0.1.1.jar").exists()) // çalışırken dokunulmaz
+            com.flux.music.desktop.Updater.applyStaged(dir)
+            assertTrue(!File(dir, ".update").exists())
             assertTrue(!File(dir, "lib/old-0.1.1.jar").exists())
             assertTrue(File(dir, "lib").list()!!.any { it.startsWith("fluxtube-desktop") })
             assertTrue(File(dir, "bin/fluxtube-music").canExecute() && File(dir, "bin/fluxtube-desktop").canExecute())

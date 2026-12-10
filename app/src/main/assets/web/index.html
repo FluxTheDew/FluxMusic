@@ -270,6 +270,7 @@
           <button type="button" data-open="play"><span class="g">▶</span><span class="t"><b>Çalma</b><small>dokununca ne olsun, internetsizken</small></span><i>›</i></button>
           <button type="button" data-open="dl"><span class="g">↓</span><span class="t"><b>İndirme</b><small id="sm-dl">kalite, otomatik indirme, depolama</small></span><i>›</i></button>
           <button type="button" data-open="local"><span class="g">◆</span><span class="t"><b>Yerel müzik</b><small id="sm-local"><span class="only-mobile">telefondaki dosyalar</span><span class="only-desktop">bilgisayardaki müzik klasörü</span></small></span><i>›</i></button>
+          <button type="button" data-open="discord" data-title="DISCORD" class="only-desktop"><span class="g">◎</span><span class="t"><b>Discord</b><small>dinlediğin şarkı Discord'da görünsün</small></span><i>›</i></button>
           <button type="button" data-open="anim"><span class="g">≈</span><span class="t"><b>Animasyonlar</b><small>sayfa, menü, pencere geçişleri</small></span><i>›</i></button>
           <button type="button" data-open="upd"><span class="g">⇡</span><span class="t"><b>Güncelleme</b><small id="sm-upd">GitHub'dan yeni sürüm</small></span><i>›</i></button>
           <button type="button" data-open="how"><span class="g">?</span><span class="t"><b>Nasıl çalışır</b><small>sıra, indirme, internetsiz kullanım</small></span><i>›</i></button>
@@ -392,6 +393,49 @@
           </div>
         </div>
 
+        <div class="panel sp" data-sp="discord" hidden>
+          <div class="panel-head"><h2>DISCORD</h2><div class="right"><span class="badge" id="dc-badge">—</span></div></div>
+          <p class="panel-desc">Bilgisayarda Discord açıkken profilinde "Flux Music dinliyor" görünür.</p>
+          <div class="opt">
+            <div class="txt"><div class="n">Discord'da göster</div><div class="d">Kapatınca durum hemen silinir.</div></div>
+            <button class="switch" type="button" role="switch" data-pref-switch="discord" aria-checked="true"></button>
+          </div>
+          <div class="opt">
+            <div class="txt"><div class="n">Şarkının adı</div></div>
+            <button class="switch" type="button" role="switch" data-pref-switch="discordTitle" aria-checked="true"></button>
+          </div>
+          <div class="opt">
+            <div class="txt"><div class="n">Sanatçının adı</div></div>
+            <button class="switch" type="button" role="switch" data-pref-switch="discordArtist" aria-checked="true"></button>
+          </div>
+          <div class="opt">
+            <div class="txt"><div class="n">Kapak</div><div class="d">Kapalıyken uygulama ikonu görünür.</div></div>
+            <button class="switch" type="button" role="switch" data-pref-switch="discordCover" aria-checked="true"></button>
+          </div>
+          <div class="opt">
+            <div class="txt"><div class="n">"Dinle" düğmesi</div><div class="d">YouTube Music'te / SoundCloud'da dinle (şarkı adı açıkken).</div></div>
+            <button class="switch" type="button" role="switch" data-pref-switch="discordButton" aria-checked="true"></button>
+          </div>
+          <div class="opt">
+            <div class="txt"><div class="n">Duraklatınca da göster</div><div class="d">Kapalıyken duraklatınca Discord'daki durum kalkar.</div></div>
+            <button class="switch" type="button" role="switch" data-pref-switch="discordPaused" aria-checked="false"></button>
+          </div>
+          <div class="opt col">
+            <div class="head"><div class="n">Üye listesinde</div></div>
+            <div class="d" style="margin-top:-.35rem">Sunucudaki üye listesinde "… dinliyor" yazısında ne çıksın.</div>
+            <div class="seg" data-pref="discordStatus">
+              <button type="button" data-v="app">FLUX MUSIC</button>
+              <button type="button" data-v="title">ŞARKI</button>
+              <button type="button" data-v="artist">SANATÇI</button>
+            </div>
+          </div>
+          <div class="opt col">
+            <div class="head"><div class="n">Uygulama kimliği</div></div>
+            <div class="d" style="margin-top:-.35rem">Discord geliştirici portalındaki uygulamanın kimliği (Application ID). Boşsa çalışmaz.</div>
+            <input class="txt-in" id="dc-appid" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="ör. 1234567890123456789" />
+          </div>
+        </div>
+
         <div class="panel sp" data-sp="anim" hidden>
           <div class="panel-head"><h2>ANİMASYONLAR</h2><div class="right"><button class="btn btn-ghost" type="button" id="anim-reset">VARSAYILAN</button></div></div>
           <p class="panel-desc">Her birini ayrı aç / kapat, hızını ayarla. Sadece bu <span class="only-mobile">telefonda</span><span class="only-desktop">bilgisayarda</span> saklanır.</p>
@@ -403,6 +447,10 @@
           <p class="panel-desc" id="upd-info">kurulu sürüm: —</p>
           <div class="upd-bar" id="upd-bar" hidden><i id="upd-fill"></i></div>
           <pre class="upd-notes" id="upd-notes" hidden></pre>
+          <div class="opt only-desktop">
+            <div class="txt"><div class="n">Otomatik güncelle</div><div class="d">Yeni sürüm çıkınca arka planda indirilip kurulur; uygulamayı yeniden başlatınca geçer.</div></div>
+            <button class="switch" type="button" role="switch" data-pref-switch="autoUpdate" aria-checked="true"></button>
+          </div>
           <div class="row-btns">
             <button class="btn btn-ghost" type="button" id="upd-check">GÜNCELLEMELERİ KONTROL ET</button>
             <button class="btn btn-solid" type="button" id="upd-install" hidden>İNDİR VE KUR</button>

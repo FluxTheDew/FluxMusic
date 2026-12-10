@@ -17,8 +17,8 @@ interface QueueHost {
 }
 
 /**
- * Tek öneri listesi: ekrandaki ÖNERİLEN ile sıraya girenler aynı. Sıranın ilk YouTube
- * şarkısına göre oluşur; yeni şarkı başlatınca ya da ↻ ile yenilenir, kendi eklediğin
+ * Tek öneri listesi: ekrandaki ÖNERİLEN ile sıraya girenler aynı. Sıranın ilk YouTube ya da
+ * SoundCloud şarkısına göre oluşur (SoundCloud'da "benzer parçalar"); yeni şarkı başlatınca ya da ↻ ile yenilenir, kendi eklediğin
  * şarkılar tazeler, öneriden eklenenler tazelemez. Tür/dil düğmeleri YT Music'ten.
  * Bütün çağrılar oynatıcının iş parçacığından yapılmalı.
  */
@@ -55,7 +55,7 @@ class Suggestions(private val host: QueueHost) {
         val ids = host.ids()
         val prev = lastIds.toSet()
         lastIds = ids
-        val first = ids.firstOrNull { it.startsWith("yt:") }
+        val first = ids.firstOrNull(::isSeed)
         if (first != anchor) {
             anchor = first
             pending.clear(); shown.clear(); fromSuggest.clear()
@@ -67,11 +67,11 @@ class Suggestions(private val host: QueueHost) {
         val pendingIds = pending.map { it.id }.toSet()
         val added = ids.filter { it !in prev }
         added.filter { it in pendingIds }.forEach { fromSuggest.add(it) }
-        val userAdded = added.filter { it.startsWith("yt:") && it !in pendingIds && it !in fromSuggest }
+        val userAdded = added.filter { isSeed(it) && it !in pendingIds && it !in fromSuggest }
         val have = ids.toSet()
         if (pending.removeAll { it.id in have }) publish()
         if (userAdded.isNotEmpty() && prev.isNotEmpty()) {
-            val cur = host.currentId()?.takeIf { it.startsWith("yt:") }
+            val cur = host.currentId()?.takeIf(::isSeed)
             fetch((userAdded.takeLast(2) + listOfNotNull(cur)).distinct(), replace = true)
             return
         }
@@ -88,10 +88,12 @@ class Suggestions(private val host: QueueHost) {
         if (pending.isNotEmpty()) appendOne(false) else fetch(seeds(), replace = false)
     }
 
+    /** Tohum: çalan şarkı + sıradan rastgele birkaç şarkı; hepsi çalanın kaynağından (YouTube / SoundCloud). */
     private fun seeds(): List<String> {
-        val yt = host.ids().filter { it.startsWith("yt:") }
-        val cur = host.currentId()?.takeIf { it.startsWith("yt:") }
-        return (listOfNotNull(cur) + yt.shuffled()).distinct().take(3)
+        val cur = host.currentId()?.takeIf(::isSeed)
+        val src = (cur ?: anchor)?.substringBefore(':') ?: "yt"
+        val same = host.ids().filter { it.startsWith("$src:") }
+        return (listOfNotNull(cur) + same.shuffled()).distinct().take(3)
     }
 
     fun canSkip() = radioOn() && !host.hasNext() && host.ids().isNotEmpty()
@@ -105,7 +107,7 @@ class Suggestions(private val host: QueueHost) {
 
     /** ↻: farklı tohumlarla yeni öneriler (gösterilmişleri atlayarak). */
     fun refresh() {
-        if (anchor == null) anchor = host.ids().firstOrNull { it.startsWith("yt:") }
+        if (anchor == null) anchor = host.ids().firstOrNull(::isSeed)
         pending.forEach { shown.add(it.id) }
         pending.clear()
         publish()
@@ -129,10 +131,11 @@ class Suggestions(private val host: QueueHost) {
         Thread {
             try {
                 var newChips: JSONArray? = null
-                val lists = if (chip != null) {
+                val lists = if (chip != null && seedIds.first().startsWith("yt:")) {
                     listOf(YtAccount.radioPanel(seedIds.first().removePrefix("yt:"), chip).optJSONArray("songs") ?: JSONArray())
                 } else seedIds.mapIndexedNotNull { i, sid ->
                     runCatching {
+                        if (sid.startsWith("sc:")) return@runCatching Sc.related(sid.removePrefix("sc:"))
                         val r = YtAccount.radioPanel(sid.removePrefix("yt:"))
                         if (i == 0) newChips = r.optJSONArray("chips")
                         r.optJSONArray("songs") ?: JSONArray()
@@ -145,7 +148,7 @@ class Suggestions(private val host: QueueHost) {
                 for (k in 0 until max) for (l in lists) {
                     val o = l.optJSONObject(k) ?: continue
                     val id = o.optString("id")
-                    if (!id.startsWith("yt:") || id in exclude || id in seedIds || !seen.add(id)) continue
+                    if (!isSeed(id) || id in exclude || id in seedIds || !seen.add(id)) continue
                     merged.add(toSong(o))
                 }
                 host.post {
@@ -186,6 +189,9 @@ class Suggestions(private val host: QueueHost) {
     }
 
     companion object {
+        /** Öneri tohumu olabilir (internetten çalınan şarkı). */
+        fun isSeed(id: String) = id.startsWith("yt:") || id.startsWith("sc:")
+
         /** Aynı şarkının farklı yüklemeleri (aynı ad + sanatçı) bir kez görünsün. */
         fun songKey(title: String, artist: String): String {
             fun n(x: String) = x.lowercase()

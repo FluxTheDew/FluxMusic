@@ -197,6 +197,22 @@ object Sc {
         return JSONObject().put("users", users).put("items", items).put("total", r.optLong("total_results"))
     }
 
+    /**
+     * Öneri motoru için benzer parçalar ("Related tracks"). Burada tam çalınamayanlar (önizleme /
+     * engelli) atlanır: onlar YouTube'dan tahminle çalınırdı.
+     */
+    fun related(trackId: String, limit: Int = 40): JSONArray {
+        val r = get("/tracks/$trackId/related?limit=$limit")
+        val arr = r.optJSONArray("collection") ?: return JSONArray()
+        val out = JSONArray()
+        for (i in 0 until arr.length()) {
+            val t = arr.optJSONObject(i) ?: continue
+            if (t.optString("policy") in setOf("SNIP", "BLOCK")) continue
+            song(t)?.let { out.put(it.toJson()) }
+        }
+        return out
+    }
+
     fun search(q: String, limit: Int = 30): List<Song> {
         val r = get("/search/tracks?q=" + java.net.URLEncoder.encode(q, "UTF-8") + "&limit=$limit")
         val arr = r.optJSONArray("collection") ?: return emptyList()
