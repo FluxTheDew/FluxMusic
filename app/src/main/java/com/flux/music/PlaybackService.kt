@@ -74,6 +74,11 @@ class PlaybackService : MediaSessionService() {
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        // Medya bildirimi (ve onu kullanan widget'lar, ör. Nothing OS) Media3'ün ▶ ikonunu değil uygulama ikonunu göstersin.
+        setMediaNotificationProvider(
+            androidx.media3.session.DefaultMediaNotificationProvider.Builder(this).build()
+                .apply { setSmallIcon(R.drawable.ic_stat) }
+        )
         session = MediaSession.Builder(this, player)
             .setCallback(callback)
             .setSessionActivity(open)
