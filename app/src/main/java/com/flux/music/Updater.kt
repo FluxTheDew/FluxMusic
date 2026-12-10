@@ -22,7 +22,7 @@ import kotlin.concurrent.thread
  * kitaplık, listeler, sıra ve indirilen şarkılar yerinde kalır.
  */
 object Updater {
-    private const val API = "https://api.github.com/repos/FluxTheDew/FluxtubeMusic/releases/latest"
+    private const val API = "https://api.github.com/repos/FluxTheDew/FluxMusic/releases/latest"
     private const val ASSET = "FluxTube-Music.apk"
 
     @Volatile var phase = "idle" // idle | checking | latest | available | downloading | installing | error

@@ -17,7 +17,7 @@ import kotlin.concurrent.thread
  *   kurulu klasördeki update-new/ içine açılır; çekirdek kapanınca FluxMusic.exe yerine taşır.
  */
 object Updater {
-    private const val API = "https://api.github.com/repos/FluxTheDew/FluxtubeMusic/releases/latest"
+    private const val API = "https://api.github.com/repos/FluxTheDew/FluxMusic/releases/latest"
     private val ASSET = if (Desktop.windows) "FluxTube-Music-windows.zip" else "FluxTube-Music-linux.tar.gz"
     const val RESTART = 42
 
