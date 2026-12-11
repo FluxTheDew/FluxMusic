@@ -1219,12 +1219,14 @@
   function renderSheet() {
     if (!sh) return;
     $("#sheet-title").textContent = sh.kind === "artist" ? "SANATÇI" : "LİSTE";
-    // SoundCloud profili telefonda da; YT raflı sanatçı sayfası sadece masaüstünde.
+    // SoundCloud profili ve YT raflı sanatçı sayfası (masaüstünde geniş, telefonda YT Music gibi).
     const desk = sh.kind === "artist" && !sh.loading;
     $("#sheet").classList.toggle("is-artist-desk", !!(desk && ((DESKTOP && sh.shelves) || sh.sca)));
     $("#sheet").classList.toggle("is-sc-artist", !!(desk && sh.sca));
+    $("#sheet").classList.toggle("is-artist-yt", !!(desk && !DESKTOP && sh.shelves && !sh.sca));
+    if (!(desk && !DESKTOP && sh.shelves && !sh.sca)) $("#sheet").classList.remove("is-scrolled");
     if (desk && sh.sca) { renderScArtistDesk(); return; }
-    if (desk && DESKTOP && sh.shelves) { renderArtistDesk(); return; }
+    if (desk && sh.shelves) { if (DESKTOP) renderArtistDesk(); else renderArtistMobile(); return; }
     $("#sheet-hero").className = "sheet-hero";
     const songs = sh.songs || [];
     const hero = $("#sheet-hero");
@@ -1310,7 +1312,7 @@
       // Masaüstü (YouTube): raflar; tıklanabilir öğeler sh.lists'te (şarkılardan sonra) sırayla durur.
       // Masaüstü (SoundCloud): profil sayfası; tıklanabilir öğeleri çizim sırasında sh.lists'e dizer.
       if (HAS_SC && d.sc) Object.assign(sh, { sca: d.sc, scaTab: "all", songs: [], lists: [] });
-      else if (DESKTOP && d.shelves && d.shelves.length) {
+      else if (d.shelves && d.shelves.length) {
         Object.assign(sh, { shelves: d.shelves, banner: d.banner || "", monthly: d.monthly || "", subs: d.subs || "", radio: d.radio || "", shuffle: d.shuffle || "" });
         sh.lists = [].concat(...d.shelves.map((x) => x.items));
       }
@@ -1385,6 +1387,7 @@
   });
   $("#sheet-list").addEventListener("click", (e) => {
     if (e.target.closest("[data-hero-all]") && sh && sh.allId) { e.stopPropagation(); openYtList(sh.allId, sh.name + " · tüm şarkılar"); }
+    if (e.target.closest('[data-arm="playall"]') && sh && sh.songs && sh.songs.length) { e.stopPropagation(); enqueue(sh.songs, "replace", 0); }
   }, true);
   makeDraggable($("#sheet-list"), (from, to) => {
     if (!sh || sh.kind !== "pl") return;
@@ -2650,6 +2653,54 @@
     else if (top.kind === "song" && top.song) enqueue([top.song], "now");
   }, true);
 
+  // --- telefon YT sanatçı sayfası (YT Music gibi): tam genişlik kapak, ad ve aylık dinleyici
+  // kapağın üstünde; abone · MIX · ▶; en çok dinlenenler; albüm / tekli / video rafları ---
+  function renderArtistMobile() {
+    const hero = $("#sheet-hero");
+    const songs = sh.songs || [];
+    const img = sh.banner || sh.thumb;
+    hero.className = "sheet-hero arm-hero" + (sh.banner ? " has-banner" : "");
+    hero.innerHTML = '<div class="arm-top">' +
+      (img ? '<div class="arm-bg" style="background-image:url(&quot;' + esc(img) + '&quot;)"></div>' : "") +
+      '<div class="arm-info"><h1>' + esc(sh.name || "") + "</h1>" +
+      (sh.monthly ? '<div class="arm-sub">' + esc(sh.monthly) + "</div>" : "") + "</div></div>" +
+      '<div class="arm-acts">' + (sh.subs ? '<span class="arm-subs">ABONE<b>' + esc(sh.subs) + "</b></span>" : "") +
+      '<div class="arm-right">' + (sh.radio ? '<button class="arm-ic" type="button" data-hero="radio" aria-label="mix">((•))</button>' : "") +
+      (sh.shuffle || songs.length ? '<button class="arm-play" type="button" data-hero="shuffle" aria-label="çal">▶</button>' : "") +
+      "</div></div>";
+    $("#sheet-sec").innerHTML = "";
+    $("#sheet-bar").hidden = true;
+    let html = "";
+    if (songs.length) {
+      html += '<section class="arm-sec"><div class="arm-h"><h2>' + esc(sh.songsTitle || "En çok dinlenenler") + "</h2>" +
+        '<button class="btn btn-ghost" type="button" data-arm="playall">HEPSİNİ ÇAL</button>' +
+        (sh.allId ? '<button class="arm-more" type="button" data-hero-all="1" aria-label="tümü">›</button>' : "") + "</div>" +
+        songs.map((x, k) => songRow(x, k, { remote: !x.dl })).join("") + "</section>";
+    }
+    let k = songs.length;
+    (sh.shelves || []).forEach((sec) => {
+      const cells = sec.items.map((it) => {
+        const kk = k++;
+        return '<button type="button" class="card' + (it.kind !== "song" ? " is-list" : "") + (it.kind === "artist" ? " is-artist" : "") +
+          '" data-k="' + kk + '">' + itemArt(it) + '<div class="nm">' + esc(it.title) + '</div><div class="ar">' + esc(it.sub || it.artist || "") + "</div></button>";
+      }).join("");
+      html += '<section class="hs arm-shelf"><div class="hs-head"><div class="tt"><h2>' + esc(sec.title) + "</h2></div></div>" +
+        '<div class="hscroll hs-cards' + (sec.wide ? " is-wide" : "") + '">' + cells + "</div></section>";
+    });
+    $("#sheet-list").innerHTML = html || '<div class="empty-box">şarkı bulunamadı</div>';
+  }
+  // Kapak geçince üst çubuk dolsun ve sanatçının adı görünsün (YT Music'teki gibi).
+  $("#sheet-body").addEventListener("scroll", () => {
+    const s = $("#sheet");
+    if (!s.classList.contains("is-artist-yt")) return;
+    const top = $(".arm-top");
+    const past = top ? $("#sheet-body").scrollTop > top.offsetHeight - 70 : false;
+    if (past !== s.classList.contains("is-scrolled")) {
+      s.classList.toggle("is-scrolled", past);
+      $("#sheet-title").textContent = past ? (sh && sh.name) || "" : "SANATÇI";
+    }
+  }, { passive: true });
+
   // --- masaüstü YT sanatçı sayfası: geniş kapak, en çok dinlenenler tablosu, raflar ---
   function renderArtistDesk() {
     const hero = $("#sheet-hero");
@@ -3307,7 +3358,16 @@
       setSuggestChip: () => {},
       similar: (req) => setTimeout(() => window.FMcb(req, JSON.stringify({ ok: true, data: { name: "mix", songs: songs.slice(8, 12) } })), 300),
       boot: () => {}, touch: () => {}, pickCover: () => {}, removeCover: () => {},
-      artist: (req) => setTimeout(() => window.FMcb(req, JSON.stringify({ ok: true, data: { name: "TV Girl", thumb: "", all: "OLAK1", songs: songs.slice(0, 5), lists: [{ kind: "list", list: "OLAK2", title: "French Exit", artist: "Albüm · 2014", thumb: "" }] } })), 400),
+      artist: (req) => setTimeout(() => window.FMcb(req, JSON.stringify({ ok: true, data: {
+        name: "Frizk", thumb: "", banner: "", monthly: "13,2 Mn aylık dinleyici", subs: "240 B", radio: "RDEM1", shuffle: "RDAO1", all: "OLAK1",
+        songsTitle: "En çok dinlenen şarkılar",
+        songs: songs.slice(0, 5).map((x, i) => Object.assign({}, x, { views: (113 - i * 20) + " Mn oynatma", album: "" })),
+        lists: [],
+        shelves: [
+          { title: "Albümler", items: [{ kind: "list", list: "OLAK2", title: "Blue Hour Mind", sub: "2025", thumb: "" }, { kind: "list", list: "OLAK3", title: "Forgotten Arcade", sub: "2023", thumb: "" }] },
+          { title: "Tekliler ve EP'ler", items: [{ kind: "list", list: "OLAK4", title: "unnatural", sub: "Tekli · 2026", thumb: "" }, { kind: "list", list: "OLAK5", title: "I Never Feel Alone", sub: "Tekli · 2026", thumb: "" }] },
+          { title: "Videolar", wide: true, items: [{ kind: "song", id: "yt:v1", title: "ALL MY FELLAS", sub: "Frizk · 12 Mn görüntüleme", thumb: "" }] },
+        ] } })), 400),
       account: () => JSON.stringify({ loggedIn: true, name: "Flux", handle: "@fluxthedew", photo: "", syncedAt: Date.now() - 36e5 }),
       login: () => {}, logout: () => {},
       syncAccount: (req) => setTimeout(() => window.FMcb(req, JSON.stringify({ ok: true, data: { lists: 4, songs: 212 } })), 1500),
