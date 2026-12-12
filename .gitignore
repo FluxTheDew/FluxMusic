@@ -10,3 +10,4 @@ captures/
 *.jks
 graphify-out/
 __pycache__/
+.kotlin/
