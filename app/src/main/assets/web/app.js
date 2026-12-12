@@ -446,16 +446,21 @@
     sel = sel || ".row";
     attr = attr || "k";
     let lp = null, lpFired = false;
+    const rowMenu = (row) => {
+      const it = getItems()[Number(row.dataset[attr])];
+      if (it && it.kind === "pl") { openListMenu(it.id); return true; }
+      if (it && it.kind === "song" || it && !it.kind) { openSongMenu(it, Object.assign({ k: Number(row.dataset[attr]), items: getItems() }, getCtx ? getCtx() : {})); return true; }
+      return false;
+    };
     el.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
       const row = e.target.closest(sel);
       if (!row || e.target.closest(".handle, [data-act]")) return;
       lpFired = false;
       const x = e.clientX, y = e.clientY;
       lp = { x, y, t: setTimeout(() => {
         lpFired = true;
-        const it = getItems()[Number(row.dataset[attr])];
-        if (it && it.kind === "pl") { openListMenu(it.id); return; }
-        if (it && it.kind === "song" || it && !it.kind) openSongMenu(it, Object.assign({ k: Number(row.dataset[attr]), items: getItems() }, getCtx ? getCtx() : {}));
+        rowMenu(row);
       }, 520) };
     });
     const cancel = (e) => {
@@ -466,7 +471,13 @@
     el.addEventListener("pointermove", cancel);
     el.addEventListener("pointerup", cancel);
     el.addEventListener("pointercancel", cancel);
-    el.addEventListener("contextmenu", (e) => e.preventDefault());
+    el.addEventListener("contextmenu", (e) => {
+      const row = e.target.closest(sel);
+      if (!row) return;
+      ctxAt = { x: e.clientX, y: e.clientY };
+      if (rowMenu(row)) { e.preventDefault(); e.stopPropagation(); }
+      ctxAt = null;
+    });
     attachSwipe(el, "＋ SIRAYA", (row) => {
       const it = getItems()[Number(row.dataset[attr])];
       if (it && (it.kind === "song" || !it.kind)) enqueue([it], "end");
@@ -734,8 +745,8 @@
     });
   }
 
-  attachSwipe($("#queue"), "↳ SIRADAKİ YAP", (row) => {
-    const i = Number(row.dataset.i);
+  attachSwipe($("#queue"), "↳ SIRADAKİ YAP", (row) => queueNext(Number(row.dataset.i)));
+  function queueNext(i) {
     const to = S.index + 1;
     if (i === S.index || i === to) { toast("zaten sırada"); return; }
     FM.move(i, i < S.index ? S.index : to);
@@ -743,7 +754,7 @@
     if (i < S.index) S.index--;
     renderQueue();
     toast("↳ sıradaki");
-  });
+  }
   $("#queue").addEventListener("click", (e) => {
     if (Date.now() - ($("#queue")._swipeAt || 0) < 350) return;
     const row = e.target.closest(".row");
@@ -1567,6 +1578,36 @@
     setTimeout(() => m.remove(), t);
   }
 
+  /** Sağ tık: satırın kendi ⋯ düğmesi varsa onu, yoksa yerine göre şarkı / liste menüsü. */
+  let ctxAt = null;
+  function ctxMenuAt(e) {
+    const t = e.target;
+    if (!t.closest) return;
+    ctxAt = { x: e.clientX, y: e.clientY };
+    try {
+      const qrow = t.closest("#queue .row");
+      if (qrow) { queueMenu(Number(qrow.dataset.i)); return; }
+      const pl = t.closest("[data-pl]");
+      if (pl) { openListMenu(pl.dataset.pl); return; }
+      const more = t.closest(".row, .card, .tile, [data-h], [data-k]");
+      const btn = more && more.querySelector("[data-act=more], [data-act=plmore], .more");
+      if (btn) { btn.click(); return; }
+      if (t.closest(".mini, #np, #sc-hero, #player .np") && S.cur) { openSongMenu(S.cur, { kind: "now" }); return; }
+      if (t.closest("#sheet-hero, #sheet-bar, #sheet .sheet-head") && $("#sheet-more")) { $("#sheet-more").click(); return; }
+    } finally { setTimeout(() => { ctxAt = null; }, 0); }
+  }
+  function queueMenu(i) {
+    const s = queue[i];
+    if (!s) return;
+    const items = [
+      { g: "▶", t: "Şimdi çal", fn: () => { FM.jump(i); setTimeout(poll, 100); } },
+      { g: "↳", t: "Sıradaki yap", fn: () => queueNext(i) },
+      { g: "≡", t: "Listeye ekle", fn: () => pickList([s]) },
+      { g: "✕", t: "Sıradan çıkar", danger: true, fn: () => { FM.remove(i); queue.splice(i, 1); if (i < S.index) S.index--; renderQueue(); toast("✕ çıkarıldı: " + s.title); } },
+    ];
+    menu({ title: s.title, sub: s.artist, song: s, items });
+  }
+
   /** m = { title, sub, song, items:[{g, t, sub, danger, fn}] } */
   function menu(m) {
     closeMenu();
@@ -1584,6 +1625,13 @@
       if (e.target === sc) closeMenu();
     });
     document.body.appendChild(sc);
+    if (ctxAt && DESKTOP) {
+      // Sağ tıkla açıldıysa imlecin yanında küçük menü olarak dursun.
+      sc.classList.add("is-ctx");
+      const box = $(".menu", sc), r = box.getBoundingClientRect();
+      box.style.left = Math.max(4, Math.min(ctxAt.x, innerWidth - r.width - 4)) + "px";
+      box.style.top = Math.max(4, Math.min(ctxAt.y, innerHeight - r.height - 4)) + "px";
+    }
   }
 
   function openSongMenu(s, ctx) {
@@ -3219,7 +3267,12 @@
     // Uygulama gibi dursun, web sayfası izi kalmasın: tarayıcının sağ tık menüsü, resim/bağlantı
     // sürükleme ve tarayıcı kısayolları (yenile, yazdır, kaydet, kaynak, geliştirici araçları,
     // yakınlaştırma) kapalı. Yazı alanlarında kes/kopyala/yapıştır kısayolları çalışmaya devam eder.
-    document.addEventListener("contextmenu", (e) => e.preventDefault());
+    document.addEventListener("contextmenu", (e) => {
+      // Yazı kutularında sistemin kes / kopyala / yapıştır menüsü kalsın.
+      if (e.target.closest && e.target.closest("input[type=text], input[type=search], input:not([type]), textarea, [contenteditable=true]")) return;
+      e.preventDefault();
+      ctxMenuAt(e);
+    });
     document.addEventListener("dragstart", (e) => { if (!e.target.closest || !e.target.closest("[draggable=true]")) e.preventDefault(); });
     document.addEventListener("keydown", (e) => {
       const k = (e.key || "").toLowerCase();

@@ -1581,8 +1581,8 @@ html:not(.desktop)[data-mode="sc"] #s-sec { font-family: var(--sans); }
   input#pb-seek::-webkit-slider-runnable-track { height: 4px; background: linear-gradient(to right, var(--red) var(--p, 0%), #4a4a4a var(--p, 0%)); }
   input#pb-seek::-moz-range-track { height: 4px; background: #4a4a4a; }
   input#pb-seek::-moz-range-progress { height: 4px; background: var(--red); }
-  input#pb-seek::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 2px var(--red); opacity: 1; }
-  input#pb-seek::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 2px var(--red); opacity: 1; }
+  input#pb-seek::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -4px; border-radius: 0; background: #fff; box-shadow: 0 0 0 2px var(--red); opacity: 1; }
+  input#pb-seek::-moz-range-thumb { width: 12px; height: 12px; border-radius: 0; background: #fff; box-shadow: 0 0 0 2px var(--red); opacity: 1; }
   .mini:hover input#pb-seek::-webkit-slider-thumb { transform: scale(1.25); }
 }
 
@@ -1633,3 +1633,11 @@ html[data-mode="sc"] *, html[data-mode="sc"] *::before, html[data-mode="sc"] *::
 html[data-mode="sc"] input[type="range"]::-webkit-slider-thumb,
 html[data-mode="sc"] input#pb-seek::-webkit-slider-thumb { border-radius: 0 !important; }
 html[data-mode="sc"] input#pb-seek::-moz-range-thumb { border-radius: 0 !important; }
+
+/* sağ tık menüsü: imlecin yanında küçük, karartma yok */
+.scrim.is-ctx { background: transparent; display: block; animation: none; }
+.scrim.is-ctx .menu { position: fixed; width: auto; min-width: 15rem; max-width: 22rem; max-height: 70vh; padding: 0.25rem 0; border: 1px solid var(--line-strong); border-top-color: var(--red-line); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6); animation: none; }
+.scrim.is-ctx .menu-head { padding: 0.5rem 0.8rem; }
+.scrim.is-ctx .menu-head .art { width: 2rem; height: 2rem; }
+.scrim.is-ctx .menu button.it { padding: 0.55rem 0.9rem; font-size: 0.82rem; }
+.scrim.is-ctx .menu button.it:hover { background: var(--hover); }
