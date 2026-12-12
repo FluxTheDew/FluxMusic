@@ -1776,6 +1776,18 @@
     }
     FM.login();
   });
+  // Bağlantıyı yenile: giriş akışını yeniden çalıştır (tarayıcıda zaten girişliysen hemen biter, taze çerez alınır).
+  $("#acct-relink").addEventListener("click", () => {
+    if (!S.online) { toast("internet yok", true); return; }
+    if (DESKTOP) {
+      desktopLogin($("#acct-relink"), "YouTube", (ok) => {
+        acct = J(FM.account(), acct); renderAccount();
+        if (ok) { toast("⟲ YouTube bağlantısı yenilendi — eşitleniyor"); syncAccount(); }
+      });
+      return;
+    }
+    FM.login();
+  });
   $("#acct-logout").addEventListener("click", () => confirmDo("YouTube hesabından çıkılsın mı? Eşitlenmiş listeler ve indirilenler " + DEV + "da kalır.", () => {
     FM.logout();
     acct = J(FM.account(), { loggedIn: false });
@@ -1840,6 +1852,15 @@
       call("scLogin").then((d) => done(d.ok)).catch((e) => toast("giriş: " + e.message, true));
     });
     $("#sc-sync").addEventListener("click", scSync);
+    $("#sc-relink").addEventListener("click", () => {
+      if (!S.online) { toast("internet yok", true); return; }
+      const done = (ok) => {
+        sc = J(FM.scAccount(), sc); renderSc();
+        if (ok) { toast("⟲ SoundCloud bağlantısı yenilendi — eşitleniyor"); scSync(); }
+      };
+      if (DESKTOP) { desktopLogin($("#sc-relink"), "SoundCloud", done); return; }
+      call("scLogin").then((d) => done(d.ok)).catch((e) => toast("giriş: " + e.message, true));
+    });
     $("#sc-logout").addEventListener("click", () => confirmDo("SoundCloud hesabından çıkılsın mı? Eşitlenmiş listeler ve indirilenler bilgisayarda kalır.", () => {
       FM.scLogout();
       sc = J(FM.scAccount(), { loggedIn: false });

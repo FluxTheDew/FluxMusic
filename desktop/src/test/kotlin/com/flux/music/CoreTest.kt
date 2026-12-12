@@ -50,4 +50,13 @@ class CoreTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun youtubeCookieDropsStTokens() {
+        val big = (1..40).joinToString("; ") { "ST-abc$it=" + "x".repeat(900) }
+        val raw = "SID=s1; SAPISID=a/b; $big; __Secure-3PAPISID=c; SID=dupe; LOGIN_INFO=li"
+        val slim = YtAccount.slimCookie(raw)
+        assertEquals("SID=s1; SAPISID=a/b; __Secure-3PAPISID=c; LOGIN_INFO=li", slim)
+        assert(raw.length > 36000 && slim.length < 100)
+    }
 }

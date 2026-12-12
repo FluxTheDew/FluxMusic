@@ -28,7 +28,16 @@ object YtAccount {
         sp = Platform.store("account")
     }
 
-    private val cookie get() = sp.get("cookie") ?: ""
+    private val cookie get() = slimCookie(sp.get("cookie") ?: "")
+
+    /**
+     * Gönderilecek çerez: YouTube tarayıcıda zamanla çok sayıda ST-… çerezi biriktiriyor;
+     * hepsi gidince başlık sınırı aşılıyor ve YouTube HTTP 413 veriyor. Onları at, aynı adı bir kez tut.
+     */
+    fun slimCookie(c: String): String = c.split(';').map { it.trim() }
+        .filter { it.contains('=') && !it.startsWith("ST-") }
+        .distinctBy { it.substringBefore('=') }
+        .joinToString("; ")
     val loggedIn get() = sapisid() != null
 
     fun save(cookie: String) {
@@ -110,7 +119,7 @@ object YtAccount {
         if (System.currentTimeMillis() - refreshedAt < 60_000) return false
         refreshedAt = System.currentTimeMillis()
         val c = runCatching { f() }.getOrNull() ?: return false
-        if (c == cookie) return false
+        if (slimCookie(c) == cookie) return false
         sp.put("cookie", c)
         Logbook.add("SYS", "YouTube oturumu tarayıcıdan tazelendi")
         return true
@@ -143,6 +152,11 @@ object YtAccount {
         val req = b.build()
         Net.client.newCall(req).execute().use { r ->
             if (r.code == 401 || r.code == 403) throw IOException("oturum geçersiz — yeniden giriş yap (HTTP ${r.code})")
+            if (r.code == 413) {
+                val n = cookie.split(';').size
+                Logbook.add("ERR", "YouTube 413: çerez ${cookie.length} bayt, $n adet; ham kayıt ${(sp.get("cookie") ?: "").length} bayt")
+                throw IOException("YouTube isteği çok büyük (HTTP 413) — BAĞLANTIYI YENİLE'yi dene")
+            }
             if (!r.isSuccessful) throw IOException("YouTube HTTP ${r.code}")
             return JSONObject(r.body?.string() ?: "{}")
         }
