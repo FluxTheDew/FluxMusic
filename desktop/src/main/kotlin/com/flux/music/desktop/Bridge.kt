@@ -270,6 +270,7 @@ class Bridge(private val player: MpvPlayer, private val version: String) {
         val o = JSONObject(onPlayer { player.buildSnapshot() }.toString())
         return o.put("qrev", player.qrev)
             .put("lrev", Library.rev)
+            .put("pyrev", Library.playRev)
             .put("drev", Downloads.rev)
             .put("dlActive", Downloads.active())
             .put("online", Net.online())

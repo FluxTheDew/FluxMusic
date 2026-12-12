@@ -59,4 +59,27 @@ class CoreTest {
         assertEquals("SID=s1; SAPISID=a/b; __Secure-3PAPISID=c; LOGIN_INFO=li", slim)
         assert(raw.length > 36000 && slim.length < 100)
     }
+
+    @Test
+    fun libraryRevOnlyMovesOnRealChanges() {
+        val dir = createTempDirectory("fmlib").toFile()
+        Platform.dataDir = dir
+        Prefs.init()
+        Library.init(dir)
+        val s = Song(id = "local:/x/a.mp3", title = "A", artist = "B", durationSec = 10, thumb = "", file = "/x/a.mp3")
+        Library.upsertAll(listOf(s))
+        val r0 = Library.rev
+        // Kitaplıkta zaten aynısı var (ör. sıraya eklendi): arayüz yenilenmesin.
+        Library.upsertAll(listOf(Library.get(s.id)!!))
+        assertEquals(r0, Library.rev)
+        // Çalınma: sayfalar yenilenmez, sadece playRev ilerler.
+        val p0 = Library.playRev
+        Library.markPlayed(s.id)
+        assertEquals(r0, Library.rev)
+        assertEquals(p0 + 1, Library.playRev)
+        assertEquals(1, Library.get(s.id)!!.plays)
+        // Gerçek değişiklik: rev ilerler.
+        Library.upsertAll(listOf(s.copy(title = "A2")))
+        assertEquals(r0 + 1, Library.rev)
+    }
 }

@@ -312,6 +312,7 @@ class MainActivity : Activity() {
         }
         o.put("qrev", qrev)
             .put("lrev", Library.rev)
+            .put("pyrev", Library.playRev)
             .put("drev", Downloads.rev)
             .put("dlActive", Downloads.active())
             .put("online", Net.online())

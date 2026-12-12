@@ -126,6 +126,8 @@ object Library {
 
     /** Her değişiklikte artar; arayüz yeniden çizmesi gerekip gerekmediğini buradan anlar. */
     @Volatile var rev = 0L
+    /** Sadece çalma sayısı / son çalınma değişti: arayüz kitaplığı sessizce tazeler, sayfaları baştan çizmez. */
+    @Volatile var playRev = 0L
         private set
 
     fun init(dir: File) {
@@ -159,8 +161,8 @@ object Library {
         }
     }
 
-    private fun changed() {
-        rev++
+    private fun changed(visible: Boolean = true) {
+        if (visible) rev++ else playRev++
         val snapshot = synchronized(this) {
             JSONObject()
                 .put("songs", JSONArray(songs.values.map { it.toJson() }))
@@ -202,14 +204,17 @@ object Library {
     }
 
     fun upsertAll(list: List<Song>): List<Song> {
+        var any = false
         val out = synchronized(this) {
             list.map { s ->
-                val merged = merge(songs[s.id], s)
-                songs[s.id] = merged
+                val old = songs[s.id]
+                val merged = merge(old, s)
+                if (merged != old) { songs[s.id] = merged; any = true }
                 merged
             }
         }
-        changed()
+        // Zaten aynıysa (ör. kitaplıktaki şarkı sıraya eklendi) diske yazma, arayüzü yenileme.
+        if (any) changed()
         return out
     }
 
@@ -225,7 +230,7 @@ object Library {
 
     fun markPlayed(id: String) {
         synchronized(this) { songs[id]?.let { songs[id] = it.copy(playedAt = System.currentTimeMillis(), plays = it.plays + 1) } }
-        changed()
+        changed(visible = false)
     }
 
     /** İndirilen dosyayı sil; şarkı kitaplıkta kalır (çevrimiçi çalınabilir). */
