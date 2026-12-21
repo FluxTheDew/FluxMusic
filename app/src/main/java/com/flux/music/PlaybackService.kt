@@ -79,7 +79,7 @@ class PlaybackService : MediaSessionService() {
             androidx.media3.session.DefaultMediaNotificationProvider.Builder(this).build()
                 .apply { setSmallIcon(R.drawable.ic_stat) }
         )
-        session = MediaSession.Builder(this, player)
+        session = MediaSession.Builder(this, RadioPlayer(player, { suggestions.canSkip() }, { suggestions.skip() }))
             .setCallback(callback)
             .setSessionActivity(open)
             .build()
