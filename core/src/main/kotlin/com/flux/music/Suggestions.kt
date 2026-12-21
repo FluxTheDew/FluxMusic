@@ -32,6 +32,7 @@ class Suggestions(private val host: QueueHost) {
     private var anchor: String? = null
     private var lastIds: List<String> = emptyList()
     private val fromSuggest = HashSet<String>()
+    /** Gösterilmiş önerilerin [songKey]'leri: ↻ aynı şarkıyı başka yüklemesiyle de geri getirmesin. */
     private val shown = HashSet<String>()
     private var chips = JSONArray()
     private var chipSel = -1
@@ -81,10 +82,10 @@ class Suggestions(private val host: QueueHost) {
         }
     }
 
-    /** Çalarken saniyede bir: son şarkının bitmesine 8 sn kala sıradaki öneriyi koy. */
+    /** Çalarken saniyede bir: son şarkının bitmesine 30 sn kala sıradaki öneriyi koy. */
     fun nearEnd(playing: Boolean, durMs: Long, posMs: Long) {
         if (!playing || !radioOn() || host.hasNext() || durMs <= 0) return
-        if (durMs - posMs > 8000) return
+        if (durMs - posMs > 30_000) return // oynatıcı önceden yükleyebilsin
         if (pending.isNotEmpty()) appendOne(false) else fetch(seeds(), replace = false)
     }
 
@@ -108,10 +109,13 @@ class Suggestions(private val host: QueueHost) {
     /** ↻: farklı tohumlarla yeni öneriler (gösterilmişleri atlayarak). */
     fun refresh() {
         if (anchor == null) anchor = host.ids().firstOrNull(::isSeed)
-        pending.forEach { shown.add(it.id) }
+        val old = pending.toList()
+        old.forEach { shown.add(keyOf(it)) }
         pending.clear()
         publish()
-        fetch(seeds(), replace = true)
+        // Aynı tohumun radyosu hep aynı ~50 şarkı: eski önerilerden ikisini de tohum yap.
+        val fresh = old.shuffled().take(2).map { it.id }
+        fetch((if (fresh.isEmpty()) seeds() else seeds().take(1) + fresh).distinct(), replace = true)
     }
 
     /** Tür / dil düğmesi (-1: hepsi). */
@@ -125,7 +129,6 @@ class Suggestions(private val host: QueueHost) {
     private fun fetch(seedIds: List<String>, replace: Boolean) {
         if (busy || !Net.online() || seedIds.isEmpty()) return
         busy = true
-        val exclude = host.ids().toSet() + pending.map { it.id } + shown
         val forAnchor = anchor
         val chip = if (chipSel >= 0) chips.optJSONObject(chipSel) else null
         Thread {
@@ -148,24 +151,16 @@ class Suggestions(private val host: QueueHost) {
                 for (k in 0 until max) for (l in lists) {
                     val o = l.optJSONObject(k) ?: continue
                     val id = o.optString("id")
-                    if (!isSeed(id) || id in exclude || id in seedIds || !seen.add(id)) continue
+                    if (!isSeed(id) || id in seedIds || !seen.add(id)) continue
                     merged.add(toSong(o))
                 }
                 host.post {
                     if (anchor != forAnchor) return@post // bu arada yeni şarkı başlatıldı
                     newChips?.let { c -> if (c.length() > 0 && chipSel < 0) chips = c }
                     if (replace) pending.clear()
-                    val ids = host.ids()
-                    val have = ids.toSet()
-                    val keys = HashSet<String>()
-                    ids.forEach { id -> Library.get(id)?.let { keys.add(songKey(it.title, it.artist)) } }
-                    pending.forEach { keys.add(songKey(it.title, it.artist)) }
-                    for (sg in merged) {
-                        if (pending.size >= 30) break
-                        if (sg.id in have || pending.any { p -> p.id == sg.id }) continue
-                        if (!keys.add(songKey(sg.title, sg.artist))) continue
-                        pending.add(sg)
-                    }
+                    fill(merged)
+                    // Hepsi daha önce gösterilmişse boş kalmasın: baştan.
+                    if (pending.isEmpty() && shown.isNotEmpty()) { shown.clear(); fill(merged) }
                     publish()
                     if (wantSkip) { wantSkip = false; if (pending.isNotEmpty()) appendOne(true) }
                     else if (host.ended() && radioOn() && !host.hasNext()) appendOne(true)
@@ -178,13 +173,24 @@ class Suggestions(private val host: QueueHost) {
         }.start()
     }
 
+    /** Sırada, listede ya da daha önce gösterilenlerde olmayanları (en çok 30) listeye koy. */
+    private fun fill(from: List<Song>) {
+        val keys = HashSet(shown)
+        host.ids().forEach { id -> Library.get(id)?.let { keys.add(keyOf(it)) } }
+        pending.forEach { keys.add(keyOf(it)) }
+        for (sg in from) {
+            if (pending.size >= 30) break
+            if (keys.add(keyOf(sg))) pending.add(sg)
+        }
+    }
+
     private fun appendOne(startNow: Boolean) {
         val have = host.ids().toSet()
         pending.removeAll { it.id in have }
         val next = pending.removeFirstOrNull() ?: run { publish(); return }
         publish()
         fromSuggest.add(next.id)
-        shown.add(next.id)
+        shown.add(keyOf(next))
         host.append(Library.upsert(next), startNow)
     }
 
@@ -196,10 +202,16 @@ class Suggestions(private val host: QueueHost) {
         fun songKey(title: String, artist: String): String {
             fun n(x: String) = x.lowercase()
                 .replace(Regex("\\(.*?\\)|\\[.*?\\]"), " ")
-                .replace(Regex("(?i)\\b(official|video|audio|lyrics?|music|hd|4k|klip|sözleri)\\b"), " ")
+                .replace(Regex("(?i)\\b(official|video|audio|lyrics?|music|hd|4k|klip|sözleri|visuali[sz]er|remaster(ed)?)\\b"), " ")
                 .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
-            return n(title) + "|" + n(artist.split(",", "&", " ve ", " feat", " ft.").first())
+            val by = n(artist.split(",", "&", " ve ", " feat", " ft.").first())
+            // Klip yüklemeleri: "Sanatçı - Şarkı (Official Music Video)" ile "Şarkı" aynı.
+            val (l, r) = title.split(Regex("\\s[-–—]\\s"), 2).takeIf { it.size == 2 && n(it[0]).isNotEmpty() && n(it[1]).isNotEmpty() }
+                ?: return n(title) + "|" + by
+            return if (n(r) == by) n(l) + "|" + by else n(r) + "|" + n(l.split(",", "&", " ve ", " feat", " ft.").first())
         }
+
+        private fun keyOf(s: Song) = songKey(s.title, s.artist)
 
         private fun toSong(o: JSONObject) = Song(
             id = o.getString("id"),

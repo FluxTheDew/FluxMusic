@@ -268,13 +268,14 @@
     if (wide()) {
       // Masaüstü: menü solda; sayfalar üst çubuk ile alttaki çalar arasında.
       const r = document.documentElement.style;
-      r.setProperty("--chrome", (!mini.hidden ? Math.round(window.innerHeight - mini.getBoundingClientRect().top) : 0) + "px");
-      r.setProperty("--top", Math.round($(".topbar").getBoundingClientRect().bottom) + "px");
+      // Kenarlar kesirli piksele denk gelebiliyor: 1 px altlarına taş ki arada ana sayfa görünmesin.
+      r.setProperty("--chrome", (!mini.hidden ? Math.floor(window.innerHeight - mini.getBoundingClientRect().top) - 1 : 0) + "px");
+      r.setProperty("--top", Math.floor($(".topbar").getBoundingClientRect().bottom) + "px");
       r.removeProperty("--side"); // CSS belirler (SC modunda 0); ölçmek modlar arasında 0'da takılıyordu
       return;
     }
     const top = !mini.hidden ? mini.getBoundingClientRect().top : $(".bnav").getBoundingClientRect().top;
-    document.documentElement.style.setProperty("--chrome", Math.max(0, Math.round(window.innerHeight - top)) + "px");
+    document.documentElement.style.setProperty("--chrome", Math.max(0, Math.floor(window.innerHeight - top)) + "px");
   }
   window.addEventListener("resize", layoutChrome);
   if (window.ResizeObserver) { const ro = new ResizeObserver(() => layoutChrome()); ro.observe($("#mini")); ro.observe($(".topbar")); }
@@ -1469,7 +1470,7 @@
     });
   }
 
-  function openListMenu(pid) {
+  function openListMenu(pid, extra) {
     const p = J(FM.playlist(pid), null);
     if (!p) return;
     menu({
@@ -1489,6 +1490,7 @@
         { g: "▣", t: "Kapak resmi", fn: () => coverMenu(pid) },
         { g: "✎", t: "Yeniden adlandır", fn: () => ask("LİSTEYİ YENİDEN ADLANDIR", p.name, (name) => { FM.plRename(pid, name); reloadSheet(); renderLib(); }) },
         { g: "✕", t: "Listeyi sil", danger: true, fn: () => confirmDo("“" + p.name + "” silinsin mi? Şarkılar kitaplıkta kalır.", () => { FM.plDelete(pid); if (sh && sh.id === pid) closeSheetAll(); renderLib(); toast("liste silindi"); }) },
+        ...(extra || []),
       ],
     });
   }
@@ -1612,13 +1614,22 @@
       const qrow = t.closest("#queue .row");
       if (qrow) { queueMenu(Number(qrow.dataset.i)); return; }
       const pl = t.closest("[data-pl]");
-      if (pl) { openListMenu(pl.dataset.pl); return; }
+      if (pl) { openListMenu(pl.dataset.pl, !!pl.closest(".bnav") && sideItems()); return; }
+      if (t.closest(".bnav")) { menu({ title: "Listeler", items: sideItems() }); return; }
       const more = t.closest(".row, .card, .tile, [data-h], [data-k]");
       const btn = more && more.querySelector("[data-act=more], [data-act=plmore], .more");
       if (btn) { btn.click(); return; }
       if (t.closest(".mini, #np, #sc-hero, #player .np") && S.cur) { openSongMenu(S.cur, { kind: "now" }); return; }
       if (t.closest("#sheet-hero, #sheet-bar, #sheet .sheet-head") && $("#sheet-more")) { $("#sheet-more").click(); return; }
     } finally { setTimeout(() => { ctxAt = null; }, 0); }
+  }
+  /** Sol menünün sağ tık öğeleri. */
+  function sideItems() {
+    return [
+      acct.loggedIn && { g: "↻", t: "YouTube listelerini yenile", fn: syncAccount },
+      sc.loggedIn && { g: "↻", t: "SoundCloud listelerini yenile", fn: scSync },
+      { g: "＋", t: "Yeni liste", fn: () => $("#side-new").click() },
+    ];
   }
   function queueMenu(i) {
     const s = queue[i];
@@ -2399,6 +2410,7 @@
       lrev = s.lrev;
       pyrev = s.pyrev;
       lib = J(FM.library(), []);
+      if (libChanged) renderSideLists();
     }
     if (s.qrev !== qrev || libChanged) {
       qrev = s.qrev;

@@ -140,22 +140,22 @@ class PlaybackService : MediaSessionService() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             mediaItem?.mediaId?.let { Library.markPlayed(it) }
             save()
-            continueWithSuggestions()
+            suggestions.onQueueChanged()
         }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
             if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                 save()
-                continueWithSuggestions()
+                suggestions.onQueueChanged()
             }
         }
 
         override fun onPlaybackStateChanged(state: Int) {
-            if (state == Player.STATE_ENDED) continueWithSuggestions()
+            if (state == Player.STATE_ENDED) suggestions.onQueueChanged()
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) {
-            continueWithSuggestions()
+            suggestions.onQueueChanged()
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -196,213 +196,30 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    // --- öneriler: tek liste (ekrandaki ÖNERİLEN ile sıraya girenler aynı) -------------------
+    // --- öneriler: ortak motor (core/Suggestions) -----------------------------------------
 
-    /** Henüz sıraya girmemiş öneriler. */
-    private val pending = ArrayList<Song>()
-    /** Sıranın ilk YouTube şarkısı: değişince (yeni şarkı / liste başlatıldı) öneriler baştan. */
-    private var anchor: String? = null
-    /** Son bakılan sıra: kullanıcının kendi eklediği şarkıları bulmak için. */
-    private var lastIds: List<String> = emptyList()
-    /** Öneriden sıraya girenler (bunlar önerileri tazelemez). */
-    private val fromSuggest = HashSet<String>()
-    /** Bu oturumda gösterilmiş öneriler: ↻ hep aynılarını getirmesin. */
-    private val shown = HashSet<String>()
-    /** YT Music'in tür / dil düğmeleri ve seçili olan (-1: hepsi). */
-    private var chips = JSONArray()
-    private var chipSel = -1
-    @Volatile private var suggestBusy = false
-    @Volatile private var wantSkip = false
-
-    private fun suggestOn() = Prefs.get("radio") == "true"
-    private fun radioOn() = suggestOn() && player.repeatMode == Player.REPEAT_MODE_OFF
-    private fun queueIds() = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
-
-    /** Arayüz için: bekleyen öneriler + düğmeler. */
-    private fun publish() {
-        val arr = JSONArray()
-        pending.forEach { arr.put(it.uiJson().put("kind", "song")) }
-        suggestJson = arr.toString()
-        chipsJson = JSONObject().put("chips", chips).put("sel", chipSel).toString()
-        suggestRev++
-    }
-
-    /**
-     * Sıra değişince:
-     * - ilk şarkı değiştiyse (yeni şarkı / liste başlatıldı) öneriler o şarkıya göre baştan;
-     * - kullanıcı kendisi şarkı eklediyse eklenenlere göre tazelenir;
-     * - öneriden eklenenler tazelemez, sadece listeden düşer.
-     * Öneriler açık, tekrar kapalı ve son şarkıdaysak sıra bitince sıradaki öneri girer.
-     */
-    private fun continueWithSuggestions() {
-        if (!suggestOn()) return
-        val ids = queueIds()
-        val prev = lastIds.toSet()
-        lastIds = ids
-        val first = ids.firstOrNull(Suggestions::isSeed)
-        if (first != anchor) {
-            anchor = first
-            pending.clear(); shown.clear(); fromSuggest.clear()
-            chips = JSONArray(); chipSel = -1
-            publish()
-            if (first != null) fetch(listOf(first), replace = true)
-            return
-        }
-        val pendingIds = pending.map { it.id }.toSet()
-        val added = ids.filter { it !in prev }
-        added.filter { it in pendingIds }.forEach { fromSuggest.add(it) }
-        val userAdded = added.filter { Suggestions.isSeed(it) && it !in pendingIds && it !in fromSuggest }
-        val have = ids.toSet()
-        if (pending.removeAll { it.id in have }) publish()
-        if (userAdded.isNotEmpty() && prev.isNotEmpty()) {
-            // Kendi eklediğin şarkılar: önerileri onlara (ve çalana) göre tazele.
-            val cur = player.currentMediaItem?.mediaId?.takeIf(Suggestions::isSeed)
-            fetch((userAdded.takeLast(2) + listOfNotNull(cur)).distinct(), replace = true)
-            return
-        }
-        if (!radioOn() || ids.isEmpty() || player.hasNextMediaItem()) return
-        if (player.playbackState == Player.STATE_ENDED) {
-            if (pending.isNotEmpty()) appendOne(true) else fetch(seeds(), replace = false)
-        }
-    }
-
-    /** Öneri tohumu: çalan şarkı + sıradan rastgele birkaç YouTube şarkısı. */
-    private fun seeds(): List<String> {
-        val cur = player.currentMediaItem?.mediaId?.takeIf(Suggestions::isSeed)
-        val src = (cur ?: anchor)?.substringBefore(':') ?: "yt"
-        val same = queueIds().filter { it.startsWith("$src:") }
-        return (listOfNotNull(cur) + same.shuffled()).distinct().take(3)
-    }
-
-    fun canSkipToSuggestion() = radioOn() && !player.hasNextMediaItem() && player.mediaItemCount > 0
-
-    /** Son şarkıdayken ⏭: önerilerden sıradakini sıraya koy ve çal. */
-    fun skipToSuggestion() {
-        if (pending.isNotEmpty()) { appendOne(true); return }
-        wantSkip = true
-        fetch(seeds(), replace = false)
-    }
-
-    /** ↻: farklı tohumlarla yeni öneriler (gösterilmişleri atlayarak). */
-    fun refreshSuggestions() {
-        if (anchor == null) anchor = queueIds().firstOrNull(Suggestions::isSeed)
-        pending.forEach { shown.add(it.id) }
-        pending.clear()
-        publish()
-        fetch(seeds(), replace = true)
-    }
-
-    /** Tür / dil düğmesi (-1: hepsi). */
-    fun setChip(i: Int) {
-        chipSel = if (i in 0 until chips.length()) i else -1
-        pending.clear()
-        publish()
-        fetch(seeds(), replace = true)
-    }
-
-    /** Aynı şarkının farklı yüklemeleri (aynı ad + sanatçı) bir kez görünsün. */
-    private fun songKey(title: String, artist: String): String {
-        fun n(x: String) = x.lowercase()
-            .replace(Regex("\\(.*?\\)|\\[.*?\\]"), " ")
-            .replace(Regex("(?i)\\b(official|video|audio|lyrics?|music|hd|4k|klip|sözleri)\\b"), " ")
-            .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
-        return n(title) + "|" + n(artist.split(",", "&", " ve ", " feat", " ft.").first())
-    }
-
-    private fun toSong(o: JSONObject) = Song(
-        id = o.getString("id"),
-        title = o.optString("title", "?"),
-        artist = o.optString("artist", ""),
-        durationSec = o.optLong("dur", 0),
-        thumb = o.optString("thumb", ""),
-    )
-
-    /**
-     * Öneri çek. Tür/dil düğmesi seçiliyse o düğmenin listesi; değilse tohum şarkıların
-     * radyoları karıştırılarak. replace=false: liste bittiyse sonuna ekle.
-     */
-    private fun fetch(seedIds: List<String>, replace: Boolean) {
-        if (suggestBusy || !Net.online() || seedIds.isEmpty()) return
-        suggestBusy = true
-        val exclude = queueIds().toSet() + pending.map { it.id } + shown
-        val forAnchor = anchor
-        val chip = if (chipSel >= 0) chips.optJSONObject(chipSel) else null
-        Thread {
-            try {
-                var newChips: JSONArray? = null
-                val lists = if (chip != null && seedIds.first().startsWith("yt:")) {
-                    listOf(YtAccount.radioPanel(seedIds.first().removePrefix("yt:"), chip).optJSONArray("songs") ?: JSONArray())
-                } else seedIds.mapIndexedNotNull { i, sid ->
-                    runCatching {
-                        if (sid.startsWith("sc:")) return@runCatching Sc.related(sid.removePrefix("sc:"))
-                        val r = YtAccount.radioPanel(sid.removePrefix("yt:"))
-                        if (i == 0) newChips = r.optJSONArray("chips")
-                        r.optJSONArray("songs") ?: JSONArray()
-                    }.getOrNull()
-                }
-                // Tohumların radyolarını sırayla karıştır: biri baskın olmasın.
-                val merged = ArrayList<Song>()
-                val seen = HashSet<String>()
-                val max = lists.maxOfOrNull { it.length() } ?: 0
-                for (k in 0 until max) for (l in lists) {
-                    val o = l.optJSONObject(k) ?: continue
-                    val id = o.optString("id")
-                    if (!Suggestions.isSeed(id) || id in exclude || id in seedIds || !seen.add(id)) continue
-                    merged.add(toSong(o))
-                }
-                handler.post {
-                    if (anchor != forAnchor) return@post // bu arada yeni şarkı başlatıldı
-                    newChips?.let { c -> if (c.length() > 0 && chipSel < 0) chips = c }
-                    if (replace) pending.clear()
-                    val ids = queueIds()
-                    val have = ids.toSet()
-                    val keys = HashSet<String>()
-                    ids.forEach { id -> Library.get(id)?.let { keys.add(songKey(it.title, it.artist)) } }
-                    pending.forEach { keys.add(songKey(it.title, it.artist)) }
-                    for (sg in merged) {
-                        if (pending.size >= 30) break
-                        if (sg.id in have || pending.any { p -> p.id == sg.id }) continue
-                        if (!keys.add(songKey(sg.title, sg.artist))) continue
-                        pending.add(sg)
-                    }
-                    publish()
-                    if (wantSkip) { wantSkip = false; if (pending.isNotEmpty()) appendOne(true) }
-                    else if (player.playbackState == Player.STATE_ENDED && radioOn() && !player.hasNextMediaItem()) appendOne(true)
-                }
-            } catch (e: Exception) {
-                Logbook.add("ERR", "öneri alınamadı: ${e.message}")
-            } finally {
-                suggestBusy = false
+    val suggestions = Suggestions(object : QueueHost {
+        override fun ids() = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+        override fun currentId() = player.currentMediaItem?.mediaId
+        override fun hasNext() = player.hasNextMediaItem()
+        override fun repeatOff() = player.repeatMode == Player.REPEAT_MODE_OFF
+        override fun ended() = player.playbackState == Player.STATE_ENDED
+        override fun append(song: Song, startNow: Boolean) {
+            player.addMediaItem(song.mediaItem())
+            if (startNow) {
+                player.seekToNextMediaItem()
+                player.prepare()
+                player.play()
             }
-        }.start()
-    }
-
-    /** Listedeki ilk öneriyi sıranın sonuna koy. */
-    private fun appendOne(startNow: Boolean) {
-        val have = queueIds().toSet()
-        pending.removeAll { it.id in have }
-        val next = pending.removeFirstOrNull() ?: run { publish(); return }
-        publish()
-        fromSuggest.add(next.id)
-        shown.add(next.id)
-        val saved = Library.upsert(next)
-        player.addMediaItem(saved.mediaItem())
-        if (startNow) {
-            player.seekToNextMediaItem()
-            player.prepare()
-            player.play()
         }
-    }
+        override fun post(block: () -> Unit) { handler.post(block) }
+    })
 
-    /** Çalarken saniyede bir: son şarkının bitmesine 8 sn kala sıradaki öneriyi koy. */
+    /** Çalarken saniyede bir: son şarkının sonuna doğru sıradaki öneriyi koy. */
     private val nearEnd = object : Runnable {
         override fun run() {
             handler.postDelayed(this, 1000)
-            if (!player.isPlaying || !radioOn() || player.hasNextMediaItem()) return
-            val dur = player.duration
-            if (dur <= 0 || dur == C.TIME_UNSET) return
-            if (dur - player.currentPosition > 8000) return
-            if (pending.isNotEmpty()) appendOne(false) else fetch(seeds(), replace = false)
+            suggestions.nearEnd(player.isPlaying, player.duration, player.currentPosition)
         }
     }
 
@@ -471,10 +288,6 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
-        /** Arayüzün okuduğu öneri listesi (JSON) ve sürümü. */
-        @Volatile var suggestJson = "[]"
-        @Volatile var chipsJson = "{\"chips\":[],\"sel\":-1}"
-        @Volatile var suggestRev = 0L
         @Volatile var instance: PlaybackService? = null
     }
 }

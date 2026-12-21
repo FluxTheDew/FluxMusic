@@ -635,7 +635,9 @@ object YtAccount {
         return Song(
             id = "yt:$vid",
             title = text(col(0)).ifBlank { "?" },
-            artist = text(col(1)).split(" • ").first().removeSuffix(" - Topic").trim(),
+            // Aramada sütun "Şarkı • Radiohead • 3:58": baştaki tür sözcüğü sanatçı değil.
+            artist = text(col(1)).split(" • ").let { if (it.size > 1 && it[0].trim() in setOf("Şarkı", "Video")) it[1] else it[0] }
+                .removeSuffix(" - Topic").trim(),
             durationSec = parseDur(dur),
             thumb = lastThumb(r.optJSONObject("thumbnail")).ifEmpty { Yt.videoThumb(vid) },
         )

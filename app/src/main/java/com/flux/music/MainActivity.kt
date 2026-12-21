@@ -319,7 +319,7 @@ class MainActivity : Activity() {
             .put("arev", YtAccount.rev)
             .put("screv", Sc.rev)
             .put("scSyncing", Sc.syncing)
-            .put("srev", PlaybackService.suggestRev)
+            .put("srev", PlaybackService.instance?.suggestions?.rev ?: 0L)
             .put("syncing", YtAccount.syncing)
             .put("update", JSONObject()
                 .put("phase", Updater.phase)
@@ -532,7 +532,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun next() = withPlayer {
             // Son şarkıdayken öneriler açıksa: önerilerden sıradakine geç.
             val svc = PlaybackService.instance
-            if (!it.hasNextMediaItem() && svc != null && svc.canSkipToSuggestion()) svc.skipToSuggestion()
+            if (!it.hasNextMediaItem() && svc != null && svc.suggestions.canSkip()) svc.suggestions.skip()
             else { it.seekToNext(); it.ensurePlaying() }
         }
         @JavascriptInterface fun prev() = withPlayer { it.seekToPrevious() }
@@ -701,10 +701,10 @@ class MainActivity : Activity() {
         @JavascriptInterface fun similar(req: Int, videoId: String) = async(req) { YtAccount.similar(videoId) }
 
         /** Sıranın altındaki ÖNERİLEN: çalma servisinin listesi (sıraya girenler buradan). */
-        @JavascriptInterface fun suggestions(): String = PlaybackService.suggestJson
-        @JavascriptInterface fun refreshSuggestions() = main.post { PlaybackService.instance?.refreshSuggestions() }
-        @JavascriptInterface fun suggestChips(): String = PlaybackService.chipsJson
-        @JavascriptInterface fun setSuggestChip(i: Int) = main.post { PlaybackService.instance?.setChip(i) }
+        @JavascriptInterface fun suggestions(): String = PlaybackService.instance?.suggestions?.json ?: "[]"
+        @JavascriptInterface fun refreshSuggestions() = main.post { PlaybackService.instance?.suggestions?.refresh() }
+        @JavascriptInterface fun suggestChips(): String = PlaybackService.instance?.suggestions?.chipsJson ?: "{}"
+        @JavascriptInterface fun setSuggestChip(i: Int) = main.post { PlaybackService.instance?.suggestions?.setChip(i) }
         @JavascriptInterface fun artist(req: Int, id: String) =
             async(req) { if (id.startsWith("sc:")) Sc.artist(id.removePrefix("sc:")) else YtAccount.artist(id) }
 

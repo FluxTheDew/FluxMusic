@@ -23,6 +23,7 @@ class DiscordRpc(private val player: MpvPlayer) {
     private var ch: SocketChannel? = null
     private var lastKey = ""
     private var lastSent = 0L
+    private var lastPlaying = 0L
     private var nextTry = 0L
     private var connectedOnce = false
     private val links = HashMap<String, String>()
@@ -42,6 +43,10 @@ class DiscordRpc(private val player: MpvPlayer) {
         val want = Prefs.get("discord") == "true" && appId().isNotEmpty()
         status = when { Prefs.get("discord") != "true" -> "KAPALI"; appId().isEmpty() -> "KİMLİK YOK"; ch != null -> "BAĞLI"; else -> "DISCORD YOK" }
         if (!want) { if (ch != null) { clear(); close() }; return }
+        // Şarkı arası: kullanıcı durdurmadıysa sıradaki yüklenene kadar eski durum kalsın (en çok 20 sn).
+        val s = player.snapshot
+        if (s.optBoolean("playing")) lastPlaying = System.currentTimeMillis()
+        else if (s.optBoolean("want") && System.currentTimeMillis() - lastPlaying < 20_000) return
         val act = activity()
         // Konum 3 sn'den fazla kaydıysa (ileri sarma) da yenile; Discord sınırı: 20 sn'de 5 güncelleme.
         val key = act?.let { it.toString().replace(Regex("\"timestamps\":\\{[^}]*\\}"), "") + "|" + (it.optJSONObject("timestamps")?.optLong("start")?.div(3000) ?: 0) } ?: "none"

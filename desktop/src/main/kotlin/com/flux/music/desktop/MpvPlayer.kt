@@ -44,7 +44,12 @@ class MpvPlayer(private val ipcPath: String) : QueueHost {
     private var loadToken = 0
     private var pendingSeekMs = 0L
     private var errorsInRow = 0
-    private val retried = HashSet<String>()
+    /** Üst üste başarısız deneme sayısı (şarkı başına). */
+    private val retried = HashMap<String, Int>()
+    /** mpv listesine önceden eklenmiş sıradaki şarkı; bitince mpv ona kesintisiz geçer. */
+    private var preId: String? = null
+    private var preBusy = false
+    private var preAfter = 0L
 
     // --- mpv'den gelen, her yerden okunur ---
     @Volatile private var paused = true
@@ -120,6 +125,7 @@ class MpvPlayer(private val ipcPath: String) : QueueHost {
             ProcessBuilder(
                 listOf(
                     exe, "--idle=yes", "--no-video", "--no-terminal", "--ytdl=no", "--no-config",
+                    "--prefetch-playlist=yes", // önceden eklenen şarkıyı çalan bitmeden aç
                     "--input-ipc-server=$ipcPath",
                     // Ses için büyük önbellek gereksiz (varsayılan 150 MB'a kadar büyüyordu).
                     "--demuxer-max-bytes=16MiB", "--demuxer-max-back-bytes=4MiB",
@@ -164,7 +170,7 @@ class MpvPlayer(private val ipcPath: String) : QueueHost {
         post { restore(); buildSnapshot() }
         exec.scheduleWithFixedDelay({ post { buildSnapshot() } }, 250, 250, TimeUnit.MILLISECONDS)
         exec.scheduleWithFixedDelay({
-            post { suggestions.nearEnd(isPlaying(), durMs, posMs) }
+            post { suggestions.nearEnd(isPlaying(), durMs, posMs); preload() }
         }, 1, 1, TimeUnit.SECONDS)
         exec.scheduleWithFixedDelay({ post { if (isPlaying()) save() } }, 10, 10, TimeUnit.SECONDS)
     }
@@ -217,17 +223,12 @@ class MpvPlayer(private val ipcPath: String) : QueueHost {
     /** i. şarkıyı yükle; adresi arka planda çözülür (indirilmişse dosya, değilse YouTube akışı). */
     private fun load(i: Int, startMs: Long = 0) {
         if (i !in items.indices) return
-        index = i
-        nextAdds = 0
-        state = 2
         posMs = startMs
         pendingSeekMs = startMs
         val id = items[i]
         durMs = (Library.get(id)?.durationSec ?: 0) * 1000
-        val tok = ++loadToken
-        Library.markPlayed(id)
-        post { suggestions.onQueueChanged() }
-        save()
+        enter(i)
+        val tok = loadToken
         Thread {
             val url = runCatching { resolve(id) }
             post {
@@ -238,6 +239,48 @@ class MpvPlayer(private val ipcPath: String) : QueueHost {
                 }.onFailure { onError(it.message ?: "çözülemedi") }
             }
         }.start()
+    }
+
+    /** i. şarkı artık çalan şarkı. */
+    private fun enter(i: Int) {
+        index = i
+        nextAdds = 0
+        state = 2
+        preId = null
+        loadToken++
+        Library.markPlayed(items[i])
+        post { suggestions.onQueueChanged() }
+        save()
+    }
+
+    /** Çalan bitince sıra kimde; kimsede değilse -1. */
+    private fun nextIndex() = when {
+        repeat == 1 -> index
+        hasNext() -> index + 1
+        repeat == 2 && items.isNotEmpty() -> 0
+        else -> -1
+    }
+
+    /** Son 30 saniyede sıradakini çöz ve mpv'ye ekle. Olmazsa 8 sn'de bir denenir (sık istek YouTube'u engelletiyor). */
+    private fun preload() {
+        if (!isPlaying() || preBusy || preId != null || System.currentTimeMillis() < preAfter || durMs <= 0 || durMs - posMs > 30_000) return
+        val id = items.getOrNull(nextIndex()) ?: return
+        val tok = loadToken
+        preBusy = true
+        Thread {
+            val url = runCatching { resolve(id) }
+            post {
+                preBusy = false
+                if (tok != loadToken || items.getOrNull(nextIndex()) != id) return@post
+                url.onSuccess { send("loadfile", it, "append-play"); preId = id }
+                    .onFailure { preAfter = System.currentTimeMillis() + 8_000 }
+            }
+        }.start()
+    }
+
+    /** Sıra ya da tekrar değişti: önceden yüklenen artık sıradaki değilse mpv listesinden at. */
+    private fun checkPreload() {
+        if (preId != null && items.getOrNull(nextIndex()) != preId) { send("playlist-clear"); preId = null }
     }
 
     private fun resolve(id: String): String {
@@ -270,11 +313,11 @@ class MpvPlayer(private val ipcPath: String) : QueueHost {
     }
 
     private fun onEnded() {
+        val i = nextIndex()
         when {
-            repeat == 1 -> load(index)
-            hasNext() -> load(index + 1)
-            repeat == 2 && items.isNotEmpty() -> load(0)
-            else -> { state = 4; buildSnapshot(); suggestions.onQueueChanged() }
+            i < 0 -> { state = 4; buildSnapshot(); suggestions.onQueueChanged() }
+            preId != null && preId == items[i] -> { posMs = 0; enter(i) } // mpv zaten geçti
+            else -> load(i)
         }
     }
 
@@ -283,11 +326,16 @@ class MpvPlayer(private val ipcPath: String) : QueueHost {
         val s = Library.get(id)
         Logbook.add("ERR", "${s?.title ?: id}: $msg")
         if (!want) { state = 1; return }
-        // Süresi dolmuş YouTube adresi olabilir: bir kez taze adresle dene.
-        if (s?.isRemote == true && !s.offline && Net.online() && retried.add(id)) {
+        // Geçici ağ hatası ya da süresi dolmuş adres: atlamadan önce taze adresle iki kez dene (hemen, 3 sn sonra).
+        val tries = retried.merge(id, 1, Int::plus) ?: 1
+        if (s?.isRemote == true && !s.offline && Net.online() && tries <= 2) {
             if (s.isYt) Yt.forget(s.videoId)
-            load(index, posMs); return
+            state = 2
+            val tok = loadToken
+            exec.schedule({ post { if (tok == loadToken) load(index, posMs) } }, (tries - 1) * 3L, TimeUnit.SECONDS)
+            return
         }
+        retried.remove(id)
         errorsInRow++
         if (errorsInRow < items.size && hasNext() && Prefs.skipOffline) load(index + 1)
         else { errorsInRow = 0; state = 1; want = false }
@@ -334,6 +382,7 @@ class MpvPlayer(private val ipcPath: String) : QueueHost {
 
     fun cycleRepeat() {
         repeat = when (repeat) { 0 -> 2; 2 -> 1; else -> 0 }
+        checkPreload()
         save(); suggestions.onQueueChanged()
     }
 
@@ -394,6 +443,7 @@ class MpvPlayer(private val ipcPath: String) : QueueHost {
     fun clear() {
         loadToken++
         send("stop")
+        preId = null
         items.clear(); index = -1; state = 1; want = false; posMs = 0; durMs = 0
         changed()
     }
@@ -411,6 +461,7 @@ class MpvPlayer(private val ipcPath: String) : QueueHost {
     private fun changed() {
         qrev++
         queueIds = items.toList()
+        checkPreload()
         save()
         // Android'deki gibi: sıra değişikliği öneri motoruna sonra bildirilir.
         post { suggestions.onQueueChanged() }

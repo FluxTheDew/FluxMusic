@@ -15,6 +15,10 @@ class CoreTest {
         val b = Suggestions.songKey("Kara Sevda", "Cem Karaca, Apaşlar")
         assertEquals(a, b)
         assertNotEquals(a, Suggestions.songKey("Islak Islak", "Cem Karaca"))
+        val tokyo = Suggestions.songKey("tokyo", "Niko Rubio")
+        assertEquals(tokyo, Suggestions.songKey("Niko Rubio - tokyo (Official Music Video)", "Niko Rubio"))
+        assertEquals(tokyo, Suggestions.songKey("Niko Rubio - tokyo", "NikoRubioVEVO"))
+        assertNotEquals(tokyo, Suggestions.songKey("Niko Rubio - late night swim", "Niko Rubio"))
     }
 
     @Test
