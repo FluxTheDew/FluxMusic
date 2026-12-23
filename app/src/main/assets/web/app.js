@@ -115,7 +115,7 @@
   function artHtml(song, remote) {
     let src = "";
     if (song) src = remote ? (song.thumb || "") : ART + encodeURIComponent(song.id) + (song.av ? "?v=" + song.av : "");
-    return '<div class="art">' + (src ? '<img loading="lazy" src="' + esc(src) + '" onerror="this.remove()" alt="">' : "") + "</div>";
+    return '<div class="art">' + (src ? '<img loading="lazy" decoding="async" src="' + esc(src) + '" onerror="this.remove()" alt="">' : "") + "</div>";
   }
 
   /** Liste kapağı (kendi resmin / YT kapağı / ilk şarkı): Kotlin "pl:<id>" isteğini çözüyor. */
@@ -123,7 +123,7 @@
     return ART + encodeURIComponent("pl:" + p.id) + "?v=" + (p.coverV || 0);
   }
   function coverHtml(p) {
-    return '<div class="art"><img loading="lazy" src="' + esc(coverUrl(p)) + '" onerror="this.remove()" alt=""></div>';
+    return '<div class="art"><img loading="lazy" decoding="async" src="' + esc(coverUrl(p)) + '" onerror="this.remove()" alt=""></div>';
   }
 
   let toastTimer = 0;
@@ -175,6 +175,13 @@
     back: '<path d="M19 12H5.5M11 5.5L4.5 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>',
     fwd: '<path d="M5 12h13.5M13 5.5l6.5 6.5-6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>',
     close: '<path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/>',
+    dl: '<path d="M12 4v11M6.5 10l5.5 5.5L17.5 10M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"/>',
+    check: '<path d="M5 12.5l5 5L19.5 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/>',
+    save: '<path d="M4 6h12M4 11h12M4 16h7M17.5 13v8M13.5 17h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"/>',
+    user: '<path d="M8 3.5h8v8H8zM4 20.5v-6h16v6z" fill="currentColor"/>',
+    home: '<path d="M4 11l8-7 8 7v9h-5.5v-6h-5v6H4z" fill="none" stroke="currentColor" stroke-width="2"/>',
+    find: '<path d="M4.5 4.5h11v11h-11zM15.5 15.5L20.5 20.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/>',
+    lib: '<path d="M8 4h12v12H8zM4 8v12h12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"/>',
     mute: '<path d="M4 9.5v5h3.5L12 19V5L7.5 9.5z" fill="currentColor"/><path d="M16 9.5l5 5M21 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   };
   const ico = (n) => '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">' + ICO[n] + "</svg>";
@@ -190,6 +197,13 @@
     ["#player-close", "down"], ["#player-more", "more"], ["#sheet-more", "more"], ["#sc-play", "play"],
     ["#mini-play", "play"], ["#mini-next", "next"], ["#nav-back", "back"], ["#nav-fwd", "fwd"],
     ["#settings-close", "back"], ["#sheet-back", "back"], ["#lib-q-x", "close"], ["#sc-more", "more"]].forEach(([s, n]) => setIco($(s), n));
+
+  // Yeni telefon arayüzünde ikon, eskisinde kendi yazısı (yt2.css hangisi görünsün seçer).
+  [["#sh-play", "play"], ["#sh-shuf", "shuffle"], ["#sh-add", "save"], ["#sh-dl", "dl"], ["#lib-find", "find"],
+    ['.bnav [data-tab="home"] .g', "home"], ['.bnav [data-tab="search"] .g', "find"], ['.bnav [data-tab="lib"] .g', "lib"]].forEach(([s, n]) => {
+    const b = $(s);
+    b.innerHTML = '<span class="y2-o">' + b.innerHTML + '</span><span class="y2-i">' + ico(n) + "</span>";
+  });
 
   // --- sekmeler ----------------------------------------------------------------------
 
@@ -288,6 +302,7 @@
     playerView = view || (HAS_SC && MODE === "sc" ? "page" : "queue");
     if (playerOpen) { renderScPage(); renderMini(); return; }
     playerOpen = true;
+    openQ(false, true);
     showOver($("#player"));
     if (HAS_SC) renderScPage();
     renderMini();
@@ -299,6 +314,143 @@
     hideOver($("#player"), instant === true);
     renderMini();
   }
+
+  // --- yeni telefon arayüzü (YT Music düzeni, yt2.css); AYARLAR → Görünüm'den eskisine dönülür ---------
+
+  const UI_KEY = "fm.ui";
+  let uiOld = false;
+  try { uiOld = localStorage.getItem(UI_KEY) === "old"; } catch (e) { /* yok */ }
+  function y2() { return !DESKTOP && !uiOld && MODE === "yt"; }
+  function applyUi() {
+    const on = y2();
+    document.documentElement.classList.toggle("yt2", on);
+    // Sıra ve öneri panelleri: yenide alttan açılan sayfanın içinde, eskide / SC'de her zamanki yerinde.
+    const box = on ? $("#np-scroll") : $("#now-page");
+    [$("#q-panel"), $("#qs-panel")].forEach((p) => { if (p.parentNode !== box) box.insertBefore(p, on ? null : $("#np-sheet")); });
+    openQ(false, true);
+    $$("#ui-seg button").forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.v === "old") === uiOld)));
+  }
+  $("#ui-seg").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    uiOld = b.dataset.v === "old";
+    try { localStorage.setItem(UI_KEY, uiOld ? "old" : "new"); } catch (er) { /* yok */ }
+    if (uiOld && LIB_MODES.every((m) => m[0] !== libMode)) libMode = "lists";
+    applyUi();
+    if (sh) renderSheet();
+    if (tab === "lib") renderLib();
+    layoutChrome();
+  });
+
+  /** Çalarda sıra açık mı (bölünmüş görünüm: üstte küçük çalar, altta sıra). */
+  let qOpen = false;
+  function openQ(open, instant) {
+    const pl = $("#player");
+    if (open === qOpen && pl.classList.contains("q-open") === open) return;
+    qOpen = open;
+    const ms = instant || pl.hidden ? 0 : ams("over");
+    qShow(ms);
+    const parts = ms ? ["#np .np-cover", "#np .np-meta", "#np .np-seek", "#np .ctl"].map((s) => $(s)) : [];
+    const from = parts.map((x) => x.getBoundingClientRect());
+    pl.classList.toggle("q-open", open);
+    // Önce/sonra ölçülür, arası sadece transform ile oynar (her karede yerleşim hesabı yok).
+    const to = parts.map((x) => x.getBoundingClientRect());
+    parts.forEach((x, i) => {
+      const a = from[i], b = to[i], k = i === 0 && b.width ? a.width / b.width : 1;
+      x.animate([{ transformOrigin: "0 0", transform: "translate(" + (a.left - b.left) + "px," + (a.top - b.top) + "px) scale(" + k + ")" }, { transformOrigin: "0 0", transform: "none" }],
+        { duration: ms, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" });
+    });
+    if (open) {
+      const cur = $("#queue .is-cur"), sc = $("#np-scroll");
+      if (cur && $("#np-sheet").dataset.q !== "sim") sc.scrollTop += cur.getBoundingClientRect().top - sc.getBoundingClientRect().top - 8;
+    }
+  }
+  let qShowT = 0;
+  function qShow(ms) {
+    clearTimeout(qShowT);
+    const pl = $("#player");
+    pl.classList.toggle("q-show", qOpen || ms > 0);
+    if (!qOpen && ms > 0) qShowT = setTimeout(() => pl.classList.toggle("q-show", qOpen), ms + 40);
+  }
+  function qTab(k) {
+    $("#np-sheet").dataset.q = k;
+    $$("#np-tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.q === k)));
+    $("#np-scroll").scrollTop = 0;
+  }
+  (function queueSheet() {
+    const tabs = $("#np-tabs"), box = $("#np-sheet");
+    let st = null, at = 0;
+    tabs.addEventListener("pointerdown", (e) => {
+      st = { y: e.clientY, t: Date.now(), dy: 0, h: box.offsetHeight - tabs.offsetHeight, on: false };
+    });
+    tabs.addEventListener("pointermove", (e) => {
+      if (!st) return;
+      st.dy = e.clientY - st.y;
+      if (!st.on) {
+        if (Math.abs(st.dy) < 8) return;
+        st.on = true;
+        clearTimeout(qShowT);
+        $("#player").classList.add("q-show");
+        box.classList.add("is-pull");
+        try { tabs.setPointerCapture(e.pointerId); } catch (er) { /* yok */ }
+      }
+      const y = Math.max(0, Math.min(st.h, (qOpen ? 0 : st.h) + st.dy));
+      box.style.transform = "translate3d(0," + y + "px,0)";
+    });
+    const end = () => {
+      if (!st) return;
+      const s0 = st;
+      st = null;
+      if (!s0.on) return;
+      at = Date.now();
+      box.classList.remove("is-pull");
+      box.style.transform = "";
+      const fast = Math.abs(s0.dy) / Math.max(1, Date.now() - s0.t) > 0.4;
+      const want = Math.abs(s0.dy) > (fast ? 20 : s0.h * 0.3) ? s0.dy < 0 : qOpen;
+      if (want !== qOpen) openQ(want); else qShow(ams("over"));
+    };
+    tabs.addEventListener("pointerup", end);
+    tabs.addEventListener("pointercancel", end);
+    tabs.addEventListener("click", (e) => {
+      if (Date.now() - at < 350) return;
+      const b = e.target.closest("[data-q]");
+      if (!b) { openQ(!qOpen); return; }
+      if (qOpen && box.dataset.q === b.dataset.q) { openQ(false); return; }
+      qTab(b.dataset.q);
+      openQ(true);
+    });
+  })();
+
+  /** Çalardaki düğme sırası: beğen, listeye ekle, indir, sanatçı. */
+  let npActs = "";
+  function renderNpActs(c) {
+    const key = c ? [c.id, c.liked, c.dl, c.local, c.artist].join("|") : "";
+    if (key === npActs) return;
+    npActs = key;
+    $("#np-acts").hidden = !c;
+    if (!c) return;
+    const set = (k, i, t, on) => {
+      const b = $('#np-acts [data-np="' + k + '"]');
+      b.innerHTML = ico(i) + "<span>" + t + "</span>";
+      b.setAttribute("aria-pressed", String(!!on));
+    };
+    set("like", c.liked ? "heartOn" : "heart", "BEĞEN", c.liked);
+    set("save", "save", "KAYDET");
+    set("dl", c.dl ? "check" : "dl", c.dl ? "İNDİRİLDİ" : "İNDİR", c.dl);
+    set("artist", "user", "SANATÇI");
+    $('#np-acts [data-np="dl"]').hidden = !!c.local;
+    $('#np-acts [data-np="artist"]').hidden = !!c.local || !c.artist;
+  }
+  $("#np-acts").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-np]");
+    const c = S.cur;
+    if (!b || !c) return;
+    const k = b.dataset.np;
+    if (k === "like") { FM.remember(JSON.stringify([c])); FM.like(c.id, !c.liked); toast(c.liked ? "beğeni kaldırıldı" : "♥ beğenildi"); setTimeout(poll, 120); }
+    if (k === "save") pickList([c]);
+    if (k === "dl") { if (c.dl) toast("zaten indirili"); else toast(FM.download(JSON.stringify([c])) ? "↓ indiriliyor" : "zaten indiriliyor"); }
+    if (k === "artist") openArtistByName(c.artist);
+  });
 
   let setPage = null;
   function openSettings() {
@@ -361,6 +513,8 @@
         if (Math.abs(dy) < 10 || Math.abs(dy) < Math.abs(dx)) { if (Math.abs(dx) > 14) st = null; return; }
         // Başlıktan çekmek her zaman kapatır; kapaktan çekmek sadece sayfa en üstteyken.
         st.mode = st.head ? (dy > 0 ? "pull" : "none") : (st.s0 > 0 || dy < 0 ? "scroll" : "pull");
+        // Yeni arayüz: yukarı çek → sıra açılır; sıra açıkken aşağı çek → sıra kapanır.
+        if (y2() && (dy < 0 || qOpen)) { const up = dy < 0; st = null; if (up !== qOpen) openQ(up); return; }
         if (st.mode === "none") { st = null; return; }
         if (st.mode === "pull") pl.classList.add("is-pull");
       }
@@ -386,7 +540,7 @@
     pl.addEventListener("pointerup", end);
     pl.addEventListener("pointercancel", end);
   })();
-  $("#player-more").addEventListener("click", () => menu({
+  $("#player-more").addEventListener("click", () => (y2() && S.cur ? openSongMenu(S.cur, { kind: "now" }) : menu({
     title: "SIRA",
     sub: queue.length + " şarkı",
     items: [
@@ -394,13 +548,14 @@
       { g: "≡", t: "Sırayı liste olarak kaydet", fn: () => $("#q-save").click() },
       { g: "✕", t: "Sırayı temizle", danger: true, fn: () => $("#q-clear").click() },
     ],
-  }));
+  })));
 
   // Android geri tuşu: önce açık pencere, sonra ana sekme; en son uygulama arka plana.
   window.onBack = () => {
     if ($(".modal:not(.a-out)")) { closeModal($(".modal:not(.a-out)")); return true; }
     if ($(".scrim:not(.a-out)")) { closeMenu(); return true; }
     if (!$("#sheet").hidden) { closeSheet(); return true; }
+    if (playerOpen && qOpen) { openQ(false); return true; }
     if (playerOpen) { closePlayer(); return true; }
     if (settingsOpen && setPage) { showSetMenu(true); return true; }
     if (settingsOpen) { closeSettings(); return true; }
@@ -588,7 +743,7 @@
       if (from < 0) return;
       e.preventDefault();
       const H = row.offsetHeight;
-      const scroller = listEl.closest(".page, .sheet-body") || document.scrollingElement;
+      const scroller = listEl.closest(".np-scroll, .page, .sheet-body") || document.scrollingElement;
       const y0 = e.clientY, s0 = scroller.scrollTop;
       let to = from, lastY = y0, raf = 0;
       listEl.classList.add("is-dragging");
@@ -677,10 +832,12 @@
       else if (!S.online) badges.push('<span class="badge red">ÇEVRİMİÇİ GEREK</span>');
       else badges.push('<span class="badge">AKIŞ</span>');
       if (S.state === 2 && S.want) badges.push('<span class="badge red">YÜKLENİYOR…</span>');
-      if (c.liked) badges.push('<span class="badge red">♥</span>');
+      if (c.liked) badges.push('<span class="badge red lk">♥</span>');
     }
     const bh = badges.join("");
     if ($("#np-badges").innerHTML !== bh) $("#np-badges").innerHTML = bh;
+
+    renderNpActs(c);
 
     const playing = S.want && S.state !== 4 && S.count > 0;
     const pb = $("#c-play");
@@ -849,9 +1006,33 @@
     const b = $("#mini-play");
     setIco(b, playing ? "pause" : "play");
     b.classList.toggle("is-on", !!S.playing);
-    $("#mini-prog").style.width = S.dur ? ((S.pos / S.dur) * 100).toFixed(2) + "%" : "0";
+    $("#mini-prog").style.transform = "scaleX(" + (S.dur ? Math.min(1, S.pos / S.dur).toFixed(4) : 0) + ")";
     if (DESKTOP) renderBar(c, playing);
   }
+  // Yeni arayüz: mini çaları yana kaydır → önceki / sonraki, yukarı → çalar.
+  (function miniSwipe() {
+    const m = $("#mini");
+    let st = null, at = 0;
+    m.addEventListener("pointerdown", (e) => { st = y2() && !e.target.closest("button") ? { x: e.clientX, y: e.clientY, id: S.cur && S.cur.id } : null; });
+    m.addEventListener("pointermove", (e) => {
+      if (!st) return;
+      const dx = e.clientX - st.x, dy = e.clientY - st.y;
+      if (dy < -24 && -dy > Math.abs(dx)) { st = null; at = Date.now(); openPlayer(); return; }
+      if (Math.abs(dx) > 10) $(".t", m).style.transform = "translateX(" + dx * 0.6 + "px)";
+      st.dx = dx;
+    });
+    const end = (e) => {
+      if (!st) return;
+      const dx = st.dx || 0;
+      st = null;
+      $(".t", m).style.transform = "";
+      if (Math.abs(dx) > 10) at = Date.now();
+      if (e.type === "pointerup" && Math.abs(dx) > 70) { if (dx < 0) FM.next(); else FM.prev(); setTimeout(poll, 100); }
+    };
+    m.addEventListener("pointerup", end);
+    m.addEventListener("pointercancel", end);
+    m.addEventListener("click", (e) => { if (Date.now() - at < 350) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+  })();
   $("#mini").addEventListener("click", (e) => {
     if (e.target.closest("#mini-play")) { FM.toggle(); setTimeout(poll, 100); return; }
     if (e.target.closest("#mini-next")) { FM.next(); setTimeout(poll, 100); return; }
@@ -880,7 +1061,13 @@
   /** YT Music ana sayfası (girişliyse sana özel). 20 dk'da bir tazelenir. */
   /** YT ruh hali düğmesi (Enerjik, Antrenman…): {params, data}; null = normal ana sayfa. */
   let homeChip = null;
-  if (DESKTOP) $("#home").addEventListener("click", (e) => {
+  $("#home").addEventListener("click", (e) => {
+    const all = e.target.closest("[data-playall]");
+    if (all) {
+      e.stopPropagation();
+      enqueue($$("[data-h]", all.closest(".hs")).map((x) => homeItems[Number(x.dataset.h)]), "replace");
+      return;
+    }
     const b = e.target.closest("[data-mood]");
     if (!b) return;
     e.stopPropagation();
@@ -920,7 +1107,7 @@
     if (it.kind === "pl") src = coverUrl(it);
     else if (it.kind === "list") src = it.thumb || "";
     else src = it.known ? ART + encodeURIComponent(it.id) + (it.av ? "?v=" + it.av : "") : (it.thumb || "");
-    return '<div class="art">' + (src ? '<img loading="lazy" src="' + esc(src) + '" onerror="this.remove()" alt="">' : "") + "</div>";
+    return '<div class="art">' + (src ? '<img loading="lazy" decoding="async" src="' + esc(src) + '" onerror="this.remove()" alt="">' : "") + "</div>";
   }
 
   function renderHome() {
@@ -1003,6 +1190,7 @@
         "<h2>" + esc(sec.title) + "</h2></div>" +
         (DESKTOP && sec.style !== "rows" ? '<div class="hs-nav"><button type="button" class="hs-more">Diğer</button>' +
           '<button type="button" class="hs-arrow" data-dir="-1">‹</button><button type="button" class="hs-arrow" data-dir="1">›</button></div>' : "") +
+        (sec.items.every((x) => x.kind === "song") ? '<button type="button" class="hs-all" data-playall="1">HEPSİNİ ÇAL</button>' : "") +
         '<span class="src">' + sec.src + "</span></div>" +
         '<div class="hscroll hs-' + sec.style + '" data-sec="' + esc(key) + '">' + cells + "</div></section>";
     }).join(""));
@@ -1085,6 +1273,7 @@
     $('[data-view="lib"] .page').classList.toggle("is-sclib", scLibOn);
     $("#sclib").hidden = !scLibOn;
     if (scLibOn) { renderScLib(); return; }
+    renderLibChips();
     $("#lib-mode-name").textContent = (LIB_MODES.find((m) => m[0] === libMode) || LIB_MODES[0])[1];
     const isLists = libMode === "lists";
     $("#lib-bar").hidden = isLists || (libMode === "dl" && !$("#lib-q").value.trim());
@@ -1176,6 +1365,19 @@
     replay($("#lib-list"), "a-sw");
     renderLib();
   });
+  function renderLibChips() {
+    setHtml($("#lib-chips"), [["lists", "LİSTELER"], ["all", "ŞARKILAR"], ["dl", "İNDİRİLENLER"], ["liked", "BEĞENİLENLER"]].map(([k, t]) =>
+      '<button type="button" data-m="' + k + '" aria-pressed="' + (libMode === k) + '">' + t + "</button>").join(""));
+  }
+  $("#lib-chips").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-m]");
+    if (!b || b.dataset.m === libMode) return;
+    libMode = b.dataset.m;
+    libLimit = LIB_LIMIT;
+    $('[data-view="lib"] .page').scrollTop = 0;
+    replay($("#lib-list"), "a-sw");
+    renderLib();
+  });
   $("#lib-find").addEventListener("click", () => {
     const box = $("#lib-search");
     box.hidden = !box.hidden;
@@ -1260,7 +1462,12 @@
     $("#sheet").classList.toggle("is-artist-desk", !!(desk && ((DESKTOP && sh.shelves) || sh.sca)));
     $("#sheet").classList.toggle("is-sc-artist", !!(desk && sh.sca));
     $("#sheet").classList.toggle("is-artist-yt", !!(desk && !DESKTOP && sh.shelves && !sh.sca));
-    if (!(desk && !DESKTOP && sh.shelves && !sh.sca)) $("#sheet").classList.remove("is-scrolled");
+    $("#sheet").classList.toggle("is-y2", y2() && !desk);
+    if (!(desk && !DESKTOP && sh.shelves && !sh.sca)) {
+      const past = y2() && !desk && $("#sheet-hero").offsetHeight > 70 && $("#sheet-body").scrollTop > $("#sheet-hero").offsetHeight - 70;
+      $("#sheet").classList.toggle("is-scrolled", past);
+      if (past) $("#sheet-title").textContent = sh.name || "";
+    }
     if (desk && sh.sca) { renderScArtistDesk(); return; }
     if (desk && sh.shelves) { if (DESKTOP) renderArtistDesk(); else renderArtistMobile(); return; }
     $("#sheet-hero").className = "sheet-hero";
@@ -2485,6 +2692,7 @@
     if (!HAS_SC || m === MODE) return;
     MODE = m;
     document.documentElement.dataset.mode = m;
+    applyUi();
     FM.setPref("mode", m);
     layoutChrome();
     prefs.mode = m;
@@ -2547,7 +2755,7 @@
     const sub = user ? '<span class="scl-fol">♟ ' + fmtK(it.subs) + " takipçi</span>" : esc(it.kind === "song" ? it.user || it.artist || "" : it.artist || "");
     const cur = it.kind === "song" && S.cur && S.cur.id === it.id ? " is-cur" : "";
     return '<div class="scl-card' + (user ? " is-user" : "") + cur + '" data-q="' + q + '"' + (it.kind === "song" ? ' data-id="' + esc(it.id) + '"' : "") + ">" +
-      '<div class="art' + (user ? " round" : "") + '">' + (it.thumb ? '<img loading="lazy" src="' + esc(it.thumb) + '" onerror="this.remove()" alt="">' : "") +
+      '<div class="art' + (user ? " round" : "") + '">' + (it.thumb ? '<img loading="lazy" decoding="async" src="' + esc(it.thumb) + '" onerror="this.remove()" alt="">' : "") +
       (it.kind !== "artist" ? '<span class="scl-play">▶</span>' : "") + "</div>" +
       '<div class="nm">' + (likeMark && it.kind === "song" ? '<span class="scl-heart">♥</span>' : "") + esc(it.title) + "</div>" +
       '<div class="ar">' + sub + "</div></div>";
@@ -2629,7 +2837,7 @@
     if (MODE === "sc") {
       html = sResults.map((r, k) => {
         if (r.kind === "artist") {
-          return '<div class="scs-user" data-k="' + k + '"><div class="art round">' + (r.thumb ? '<img loading="lazy" src="' + esc(r.thumb) + '" onerror="this.remove()" alt="">' : "") + "</div>" +
+          return '<div class="scs-user" data-k="' + k + '"><div class="art round">' + (r.thumb ? '<img loading="lazy" decoding="async" src="' + esc(r.thumb) + '" onerror="this.remove()" alt="">' : "") + "</div>" +
             '<div class="t"><div class="nm">' + esc(r.title) + (r.verified ? ' <span class="vf">✓</span>' : "") + "</div>" +
             '<div class="ar mono">♟ ' + fmtK(r.subs) + " takipçi" + (r.tracks ? " · " + fmtK(r.tracks) + " parça" : "") + (r.city ? " · " + esc(r.city) : "") + "</div></div>" +
             '<span class="btn">PROFİL →</span></div>';
@@ -2802,12 +3010,13 @@
   // Kapak geçince üst çubuk dolsun ve sanatçının adı görünsün (YT Music'teki gibi).
   $("#sheet-body").addEventListener("scroll", () => {
     const s = $("#sheet");
-    if (!s.classList.contains("is-artist-yt")) return;
-    const top = $(".arm-top");
+    const list = s.classList.contains("is-y2");
+    if (!list && !s.classList.contains("is-artist-yt")) return;
+    const top = list ? $("#sheet-hero") : $(".arm-top");
     const past = top ? $("#sheet-body").scrollTop > top.offsetHeight - 70 : false;
     if (past !== s.classList.contains("is-scrolled")) {
       s.classList.toggle("is-scrolled", past);
-      $("#sheet-title").textContent = past ? (sh && sh.name) || "" : "SANATÇI";
+      $("#sheet-title").textContent = past ? (sh && sh.name) || "" : list ? "LİSTE" : "SANATÇI";
     }
   }, { passive: true });
 
@@ -2881,7 +3090,7 @@
     const cur = S.cur && S.cur.id;
     $(".scp-list", card).innerHTML = tr.length ? '<div class="scp-rows">' + tr.map((x, i) =>
       '<div class="scp-tr' + (x.id === cur ? " is-cur" : "") + '" data-scp="track" data-i="' + i + '"><div class="art">' +
-      (x.thumb ? '<img loading="lazy" src="' + esc(x.thumb) + '" onerror="this.remove()" alt="">' : "") + "</div>" +
+      (x.thumb ? '<img loading="lazy" decoding="async" src="' + esc(x.thumb) + '" onerror="this.remove()" alt="">' : "") + "</div>" +
       '<span class="scp-n mono">' + (i + 1) + ' ·</span><span class="scp-t">' + esc(x.title) + "</span>" +
       '<span class="scp-pl mono">▶ ' + fmtK(x.plays) + "</span></div>").join("") + "</div>" +
       (tr.length > 5 ? '<button type="button" class="scp-more" data-scp="toggle">' + (open ? "Daha az göster" : tr.length + " parçayı gör") + "</button>" : "")
@@ -2964,14 +3173,14 @@
         relShown.map((u) => {
           const k = put(u);
           const on = (sh.scaFollow || {})[u.artist];
-          return '<div class="sca-rel" data-k="' + k + '"><div class="art round">' + (u.thumb ? '<img loading="lazy" src="' + esc(u.thumb) + '" onerror="this.remove()" alt="">' : "") + "</div>" +
+          return '<div class="sca-rel" data-k="' + k + '"><div class="art round">' + (u.thumb ? '<img loading="lazy" decoding="async" src="' + esc(u.thumb) + '" onerror="this.remove()" alt="">' : "") + "</div>" +
             '<div class="t"><div class="nm">' + esc(u.title) + (u.verified ? ' <i class="sca-vf">✓</i>' : "") + "</div>" +
             '<div class="ar mono">♟ ' + fmtK(u.subs) + " · ♫ " + fmtK(u.tracks) + "</div></div>" +
             '<button type="button" class="sca-fbtn' + (on ? " is-on" : "") + '" data-sca="follow" data-id="' + esc(u.artist) + '">' + (on ? "Takiptesin" : "Takip et") + "</button></div>";
         }).join("") : "") +
       (a.fans.length ? '<div class="sca-sh mono"><span>♟ ' + fmtK(a.followers) + " TAKİPÇİ</span></div>" +
         '<div class="sca-fans">' + a.fans.map((u) => '<div class="art round" data-k="' + put(u) + '" title="' + esc(u.title) + '">' +
-          (u.thumb ? '<img loading="lazy" src="' + esc(u.thumb) + '" onerror="this.remove()" alt="">' : "") + "</div>").join("") + "</div>" : "") +
+          (u.thumb ? '<img loading="lazy" decoding="async" src="' + esc(u.thumb) + '" onerror="this.remove()" alt="">' : "") + "</div>").join("") + "</div>" : "") +
       "</aside>";
 
     const me = a.following;
@@ -3164,7 +3373,7 @@
     const d = scPage.data;
     $("#sc-ccount").textContent = (d ? fmtK(Math.max(d.comments, list.length)) : list.length) + " YORUM";
     $("#sc-clist").innerHTML = list.length ? list.map((c, i) =>
-      '<div class="sc-c"><span class="art sc-cav">' + (c.avatar ? '<img loading="lazy" src="' + esc(c.avatar) + '" alt="">' : "") + "</span>" +
+      '<div class="sc-c"><span class="art sc-cav">' + (c.avatar ? '<img loading="lazy" decoding="async" src="' + esc(c.avatar) + '" alt="">' : "") + "</span>" +
       '<div class="sc-cbody"><div class="sc-cmeta"><b>' + esc(c.user) + "</b>" +
       (c.at >= 0 ? ' · <button type="button" class="sc-at mono" data-at="' + c.at + '">' + fmt(c.at / 1000) + "</button>" : "") +
       ' · <span class="muted">' + esc(ago(c.created)) + "</span></div>" +
@@ -3175,7 +3384,7 @@
     const marks = list.filter((c) => c.at >= 0).slice(0, 120);
     $("#sc-cmarks").innerHTML = marks.map((c) =>
       '<span class="sc-cm" style="left:' + Math.min(99.5, (c.at / dur) * 100).toFixed(2) + '%" data-at="' + c.at + '" title="' + esc(c.user + ": " + c.body) + '">' +
-      (c.avatar ? '<img loading="lazy" src="' + esc(c.avatar) + '" alt="">' : "") + "</span>").join("");
+      (c.avatar ? '<img loading="lazy" decoding="async" src="' + esc(c.avatar) + '" alt="">' : "") + "</span>").join("");
   }
 
   function drawWave() {
@@ -3397,6 +3606,7 @@
     window.addEventListener("resize", () => { if (playerOpen) drawWave(); });
   }
 
+  applyUi();
   renderPrefs();
   renderAccount();
   try { poll(); } catch (e) { showErr(e.message + " (ilk yükleme)"); }

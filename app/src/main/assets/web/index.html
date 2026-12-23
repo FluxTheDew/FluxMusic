@@ -6,6 +6,7 @@
   <title>Flux Music</title>
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="bg.css" />
+  <link rel="stylesheet" href="yt2.css" />
   <link rel="icon" href="icon.png" />
 </head>
 <body>
@@ -82,6 +83,7 @@
     <section class="view" data-view="lib">
       <div class="page">
         <div class="lib-top">
+          <div class="y2-chips" id="lib-chips"></div>
           <button class="lib-mode" type="button" id="lib-mode" title="dokun: sonraki görünüm"><span id="lib-mode-name">LİSTELER</span><i>⇄</i></button>
           <button class="ib" type="button" id="lib-find" aria-label="ara">⌕</button>
           <button class="ib" type="button" id="lib-new" aria-label="yeni">＋</button>
@@ -219,6 +221,12 @@
             <div class="np-artist" id="np-artist">kitaplıktan ya da aramadan şarkı ekle</div>
             <div class="np-badges" id="np-badges"></div>
           </div>
+          <div class="y2-chips" id="np-acts">
+            <button type="button" data-np="like"></button>
+            <button type="button" data-np="save"></button>
+            <button type="button" data-np="dl"></button>
+            <button type="button" data-np="artist"></button>
+          </div>
           <div class="np-seek">
             <input type="range" class="seek" id="np-seek" min="0" max="1000" step="1" value="0" />
             <div class="np-times"><span class="dot" id="np-pos">0:00</span><span class="dot" id="np-dur">0:00</span></div>
@@ -232,7 +240,7 @@
           </div>
         </div>
 
-        <div class="panel">
+        <div class="panel" id="q-panel">
           <div class="panel-head">
             <h2>SIRA</h2>
             <span class="badge" id="q-count">0</span>
@@ -254,6 +262,15 @@
           <div class="spinner" id="qs-spin"></div>
           <div class="list" id="qs-list"></div>
         </div>
+
+        <!-- yeni telefon arayüzü: alttan açılan sıra (paneller app.js'te içine taşınır) -->
+        <div class="np-sheet" id="np-sheet">
+          <div class="np-tabs" id="np-tabs">
+            <button type="button" data-q="next" aria-selected="true">SIRADAKİ</button>
+            <button type="button" data-q="sim" aria-selected="false">BENZER</button>
+          </div>
+          <div class="np-scroll" id="np-scroll"></div>
+        </div>
       </div>
   </div>
 
@@ -271,6 +288,7 @@
           <button type="button" data-open="dl"><span class="g">↓</span><span class="t"><b>İndirme</b><small id="sm-dl">kalite, otomatik indirme, depolama</small></span><i>›</i></button>
           <button type="button" data-open="local"><span class="g">◆</span><span class="t"><b>Yerel müzik</b><small id="sm-local"><span class="only-mobile">telefondaki dosyalar</span><span class="only-desktop">bilgisayardaki müzik klasörü</span></small></span><i>›</i></button>
           <button type="button" data-open="discord" data-title="DISCORD" class="only-desktop"><span class="g">◎</span><span class="t"><b>Discord</b><small>dinlediğin şarkı Discord'da görünsün</small></span><i>›</i></button>
+          <button type="button" data-open="ui" class="only-mobile"><span class="g">▣</span><span class="t"><b>Görünüm</b></span><i>›</i></button>
           <button type="button" data-open="anim"><span class="g">≈</span><span class="t"><b>Animasyonlar</b><small>sayfa, menü, pencere geçişleri</small></span><i>›</i></button>
           <button type="button" data-open="upd"><span class="g">⇡</span><span class="t"><b>Güncelleme</b><small id="sm-upd">GitHub'dan yeni sürüm</small></span><i>›</i></button>
           <button type="button" data-open="how"><span class="g">?</span><span class="t"><b>Nasıl çalışır</b><small>sıra, indirme, internetsiz kullanım</small></span><i>›</i></button>
@@ -438,6 +456,16 @@
           </div>
         </div>
 
+        <div class="panel sp only-mobile" data-sp="ui" hidden>
+          <div class="panel-head"><h2>GÖRÜNÜM</h2></div>
+          <div class="opt col">
+            <div class="head"><div class="n">YouTube Music arayüzü</div></div>
+            <div class="seg" id="ui-seg">
+              <button type="button" data-v="new">YENİ</button>
+              <button type="button" data-v="old">ESKİ</button>
+            </div>
+          </div>
+        </div>
         <div class="panel sp" data-sp="anim" hidden>
           <div class="panel-head"><h2>ANİMASYONLAR</h2><div class="right"><button class="btn btn-ghost" type="button" id="anim-reset">VARSAYILAN</button></div></div>
           <p class="panel-desc">Her birini ayrı aç / kapat, hızını ayarla. Sadece bu <span class="only-mobile">telefonda</span><span class="only-desktop">bilgisayarda</span> saklanır.</p>

@@ -31,19 +31,25 @@ class RadioPlayer(
         if (!wrappedPlayer.hasNextMediaItem() && canSkip()) skip() else super.seekToNextMediaItem()
     }
 
-    // Oturum komut değişikliğini dinleyiciden alıyor: oraya da ⏭'li hali gitsin.
-    private val wrapped = HashMap<Player.Listener, Player.Listener>()
+    // Oturum komut değişikliğini dinleyiciden alıyor: ham halinin hemen ardından ⏭'li hali gitsin.
+    // Dinleyicinin kendisi olduğu gibi eklenmeli: Kotlin'in "by" ile sarması Java'nın varsayılan
+    // metotlarını iletmez; oturum "çalıyor" olaylarını duymaz, servis ön plana geçmez, müzik arka planda kesilir.
+    private val fixes = HashMap<Player.Listener, Player.Listener>()
 
     override fun addListener(listener: Player.Listener) {
-        val w = object : Player.Listener by listener {
-            override fun onAvailableCommandsChanged(availableCommands: Player.Commands) =
-                listener.onAvailableCommandsChanged(withNext(availableCommands))
+        super.addListener(listener)
+        val fix = object : Player.Listener {
+            override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                val c = withNext(availableCommands)
+                if (c != availableCommands) listener.onAvailableCommandsChanged(c)
+            }
         }
-        wrapped[listener] = w
-        super.addListener(w)
+        fixes.put(listener, fix)?.let { super.removeListener(it) }
+        super.addListener(fix)
     }
 
     override fun removeListener(listener: Player.Listener) {
-        super.removeListener(wrapped.remove(listener) ?: listener)
+        super.removeListener(listener)
+        fixes.remove(listener)?.let { super.removeListener(it) }
     }
 }
