@@ -119,7 +119,7 @@ impl Ui {
             .h(rems(2.))
             .flex_none()
             .when(has, |d| d.child(div().flex().h_full().border_1().border_color(rgb(LINE2)).child(pick("as-song", "ŞARKI", false)).child(pick("as-video", "VİDEO", true))));
-        let side = w.min(h - 3.).clamp(10., 48.);
+        let side = w.min(h - 3.).clamp(10., 36.);
         let wide = w.min((h - 3.) * 16. / 9.).clamp(10., 80.);
         let art = match covers::wide(&s.thumb, 720, 720, cx) {
             Some(p) => p.into_any_element(),
@@ -366,7 +366,7 @@ impl Ui {
             return div().child(head).child(empty_box("sıra boş")).into_any_element();
         }
         let done: Moved = Rc::new(|u, a, b, _| u.queue_move(a, b));
-        let list = self.windowed("queue", n, ROW, &scroll, window, cx, |u, k, cx| {
+        let list = self.windowed("queue", n, ROW * self.dock_size(window).1, &scroll, window, cx, |u, k, cx| {
             let look = Look { id: format!("queue-{k}"), scroll: Some(scroll.clone()), sort: Some(done.clone()), ..Default::default() };
             u.song_row(&songs[k], &Ctx { at: At::Queue, k, list: songs.clone() }, look, cx)
         });
@@ -451,9 +451,10 @@ impl Ui {
             }
         };
         let target = self.drag.as_ref().is_some_and(|d| d.over == Some(Target::Queue) && d.sort.as_ref().is_none_or(|s| s.key != "queue"));
-        div()
+        let (w, zoom) = self.dock_size(window);
+        let panel = div()
             .id("dock")
-            .w(rems(frame::DOCK))
+            .w(window.rem_size() * w)
             .flex_none()
             .h_full()
             .flex()
@@ -462,9 +463,11 @@ impl Ui {
             .border_l_1()
             .border_color(if target { rgba(RED_LINE) } else { rgb(LINE) })
             .on_mouse_move(cx.listener(|u, _, _, cx| u.drag_over(Target::Queue, cx)))
-            .child(div().flex().flex_none().items_end().gap(rems(1.4)).h(rems(3.4)).px(rems(1.)).border_b_1().border_color(rgb(LINE)).children(tabs))
-            .child(div().flex_1().min_h_0().child(body))
-            .into_any_element()
+            .child(div().flex().flex_none().items_end().gap(rems(1.4)).h(rems(3.4 / zoom)).px(rems(1.)).border_b_1().border_color(rgb(LINE)).children(tabs))
+            .child(div().flex_1().min_h_0().child(body));
+        let mut panel = anim::scaled(panel);
+        panel.by = zoom;
+        panel.into_any_element()
     }
 
     pub fn current_menu(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {

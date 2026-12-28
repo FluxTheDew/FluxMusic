@@ -942,6 +942,10 @@ pub fn video(video: &str) -> Res<Stream> {
 }
 
 fn stream(video: &str, want: Want) -> Res<Stream> {
+    // CI: YouTube oradaki makinelere akış vermiyor; 960x720 yerel bir dosya çalınır.
+    if let Ok(url) = std::env::var("FLUX_TEST_STREAM") {
+        return Ok(Stream { url, ext: "mkv", len: 1, size: (960, 720) });
+    }
     let key = format!("{video}:{want:?}");
     if let Some((s, at)) = lock(&STREAMS).get(&key) {
         // Adresler ~6 saat geçerli; 4 saat sonra yeniden çöz.

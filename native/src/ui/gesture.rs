@@ -121,7 +121,7 @@ impl Ui {
         p.rows = span(p.from, p.last);
         let (key, last, scroll) = (p.key.clone(), p.last, p.scroll.clone());
         if let Some(s) = scroll {
-            let h = parts::ROW * f32::from(window.rem_size());
+            let h = self.row_height(&key, window);
             let (view, o) = (s.bounds(), s.offset());
             let top = self.slot(&key).get() + f32::from(o.y) + last as f32 * h;
             let (lo, hi) = (f32::from(view.top()), f32::from(view.bottom()) - h);
@@ -166,11 +166,16 @@ impl Ui {
 
     // --- sürükleme --------------------------------------------------------------------------------------------
 
+    /// Listenin satır yüksekliği; sıra büyük sayfada iri çizilir.
+    fn row_height(&self, key: &str, window: &Window) -> f32 {
+        parts::ROW * f32::from(window.rem_size()) * if key == "queue" { self.dock_size(window).1 } else { 1. }
+    }
+
     /// Satıra basıldı. Seçili satırsa seçimin tamamı taşınır.
     pub fn press(&mut self, key: &SharedString, s: &Song, ctx: &Ctx, sort: Option<(ScrollHandle, Moved)>, at: Point<Pixels>, window: &Window) {
         let all = self.picks.as_ref().filter(|p| p.rows.len() > 1 && self.picked(key, ctx.k, &s.id)).map(Picks::songs);
         let sort = sort.filter(|_| all.is_none()).map(|(scroll, done)| {
-            let h = parts::ROW * f32::from(window.rem_size());
+            let h = self.row_height(key, window);
             let top = self.slot(key).get() + f32::from(scroll.offset().y) + ctx.k as f32 * h;
             Sort { key: key.clone(), from: ctx.k, to: ctx.k, n: ctx.list.len(), grip: f32::from(at.y) - top, h, scroll, done }
         });

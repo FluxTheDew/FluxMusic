@@ -13,7 +13,9 @@ cat > "$tmp/library.json" <<'JSON'
 {"songs": [{"id": "yt:JQhVutggvvE", "title": "Her Şeyi Yak", "artist": "Duman", "dur": 270, "thumb": "https://yt3.googleusercontent.com/iOwqcsDxgZs8G44fi4MQeEZVY4xcLH3ua7aWxXAgpZTKFGrCiWl44xUN0YsjGdpYLat3QN7Ww3VtC_Q=w120-h120-l90-rj"}]}
 JSON
 echo '{"ids": ["yt:JQhVutggvvE"], "index": 0, "pos": 36000, "volume": 100}' > "$tmp/queue.json"
-FLUX_GL=1 FLUX_MPV_ARGS=--ao=null "$(dirname "$0")/target/release/flux-music" --data "$tmp" 2> "$tmp/log" & app=$!
+# YouTube CI makinelerine akış vermiyor: üstünde saniye sayacı olan bir video çalınır.
+mpv "av://lavfi:testsrc=size=960x720:rate=30" --no-config --audio-file="av://lavfi:sine=frequency=300" --length=90 --ovc=mpeg4 --oac=aac --msg-level=all=warn --o="$tmp/klip.mkv"
+FLUX_TEST_STREAM="$tmp/klip.mkv" FLUX_GL=1 FLUX_MPV_ARGS=--ao=null "$(dirname "$0")/target/release/flux-music" --data "$tmp" 2> "$tmp/log" & app=$!
 sleep 20
 cat "$tmp/log"
 kill -0 $app || { echo "HATA: uygulama kapandı"; exit 1; }
@@ -24,11 +26,13 @@ xdotool mousemove 330 800 click 1; sleep 3
 import -window root "$shots/ekran-2.png"
 xdotool mousemove 1108 800 click 1; sleep 8
 import -window root "$shots/ekran-3.png"
-# Şarkı → video, sonra çal: görüntü ilerlemeli.
-xdotool mousemove 674 96 click 1; sleep 12
+# Şarkı → video, çal, ileri sar: sayaç çubuktaki süreyi izlemeli.
+xdotool mousemove 603 129 click 1; sleep 12
 import -window root "$shots/ekran-4.png"
 xdotool mousemove 682 791 click 1; sleep 6
 import -window root "$shots/ekran-5.png"
+xdotool mousemove 800 820 click 1; sleep 4
+import -window root "$shots/ekran-6.png"
 kill -0 $app || { cat "$tmp/log"; echo "HATA: tıklayınca kapandı"; exit 1; }
 colors=$(identify -format %k "$shots/ekran-3.png")
 kill $app

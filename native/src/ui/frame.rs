@@ -9,7 +9,16 @@ pub const DOCK: f32 = 21.;
 impl Ui {
     /// Sayfanın eni (rem).
     pub fn width(&self, window: &Window) -> f32 {
-        window.viewport_size().width / window.rem_size() - SIDE - if self.dock.is_some() { DOCK } else { 0. }
+        window.viewport_size().width / window.rem_size() - SIDE - if self.dock.is_some() { self.dock_size(window).0 } else { 0. }
+    }
+
+    /// Sağ panelin eni (rem) ve içeriğinin büyütmesi: büyük kapaklı sayfada geniş ve iri.
+    pub fn dock_size(&self, window: &Window) -> (f32, f32) {
+        if !self.is(Over::Player) || self.track_open() {
+            return (DOCK, 1.);
+        }
+        let w = ((window.viewport_size().width / window.rem_size() - SIDE) * 0.4).clamp(DOCK, 40.);
+        (w, (w / DOCK).min(1.2))
     }
 
     fn topbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
