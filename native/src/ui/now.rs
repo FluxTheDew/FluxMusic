@@ -66,6 +66,8 @@ impl Ui {
     fn set_dock(&mut self, d: Option<Dock>, cx: &mut Context<Self>) {
         self.dock = d;
         self.now.lent &= d.is_some();
+        // Alınamayan sözler sekme yeniden açılınca tekrar istenir.
+        self.now.lyrics.take_if(|l| matches!(l.got, Got::Error));
         // Ödünç panelde sekme değiştirmek kalıcı tercih değil.
         if !self.now.lent {
             PREFS.set("dock", match d {
