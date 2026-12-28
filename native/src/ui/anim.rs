@@ -5,7 +5,7 @@ use crate::store::PREFS;
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Pixels, SpringAnimation, SpringConfig, Window,
-    div, px, rems,
+    div, px, relative, rems, rgb, rgba,
 };
 use std::time::{Duration, Instant};
 
@@ -15,8 +15,10 @@ pub struct Anim {
     base: u64,
 }
 
-pub const ANIMS: [Anim; 3] = [
-    Anim { key: "tab", name: "Sayfa geçişi", base: 120 },
+pub const ANIMS: [Anim; 5] = [
+    Anim { key: "tab", name: "Sekme ve içerik", base: 200 },
+    Anim { key: "over", name: "Kayan sayfalar ve panel", base: 260 },
+    Anim { key: "menu", name: "Menüler", base: 140 },
     Anim { key: "modal", name: "Pencereler", base: 170 },
     Anim { key: "toast", name: "Bildirimler", base: 180 },
 ];
@@ -45,7 +47,7 @@ pub const OUT: Curve = [0., 0., 0.58, 1.];
 pub const IN: Curve = [0.42, 0., 1., 1.];
 
 /// CSS cubic-bezier: x'ten y.
-fn bezier([x1, y1, x2, y2]: Curve, x: f32) -> f32 {
+pub fn bezier([x1, y1, x2, y2]: Curve, x: f32) -> f32 {
     let at = |a: f32, b: f32, t: f32| 3. * a * t * (1. - t) * (1. - t) + 3. * b * t * t * (1. - t) + t * t * t;
     let (mut lo, mut hi) = (0., 1.);
     for _ in 0..20 {
@@ -66,6 +68,76 @@ pub fn play<E: IntoElement + 'static>(el: E, id: impl Into<ElementId>, key: &str
 /// Hedef değişince ~120 ms'de yeni değere geçer (ilk çizimde yerinde başlar).
 pub fn follow<E: IntoElement + 'static>(el: E, id: impl Into<ElementId>, to: f32, f: impl FnOnce(E, f32) -> E + 'static) -> AnyElement {
     el.with_spring(id, SpringAnimation::new(SpringConfig::new(2500., 100., 1.)).to(to), f).into_any_element()
+}
+
+/// İçerik bekleme yazısının yerine gelince belirir; beklemeden açılan sayfada oynamaz.
+pub fn arrive(el: Div, id: impl Into<ElementId>, busy: bool) -> AnyElement {
+    follow(el, id, if busy { 0. } else { 1. }, move |d, v| if busy || ms("tab") == 0 { d } else { d.relative().opacity(v.clamp(0., 1.)).top(px(10. * (1. - v))) })
+}
+
+/// Seçili satırın soldan açılan zemini ve kırmızı çizgisi; satır `relative` ve sol kenarlıklı olmalı.
+pub fn mark(id: impl Into<ElementId>, on: bool) -> AnyElement {
+    let el = div().absolute().top_0().bottom_0().left(px(-2.)).border_l_2().border_color(rgb(RED)).bg(rgba(ACCENT_SOFT));
+    follow(el, id, if on { 1. } else { 0. }, |d, v| d.w(relative(v.clamp(0., 1.))).opacity(v.clamp(0., 1.)))
+}
+
+/// Yan yana `n` eş seçenekten `k`. seçili olanın altında kayan beyaz zemin.
+pub fn thumb(id: impl Into<ElementId>, k: usize, n: usize) -> AnyElement {
+    follow(div().absolute().top_0().h_full().w(relative(1. / n as f32)).bg(rgb(0xffffff)), id, k as f32 / n as f32, |d, v| d.left(relative(v)))
+}
+
+/// Küçükten büyüyerek gelen simge: `id` değişince yeniden oynar.
+pub fn pop(el: AnyElement, id: impl Into<ElementId>) -> AnyElement {
+    play(scaled(el), id, "tab", GLIDE, |mut s, t| {
+        s.by = 0.6 + 0.4 * t;
+        s
+    })
+}
+
+/// İki renk arası.
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let one = |s: u32| ((a >> s & 255) as f32 + ((b >> s & 255) as f32 - (a >> s & 255) as f32) * t.clamp(0., 1.)).round() as u32;
+    one(16) << 16 | one(8) << 8 | one(0)
+}
+
+/// Çizerken sorulan, zamanla `to`'ya varan değer.
+#[derive(Clone, Copy)]
+pub struct Tween {
+    from: f32,
+    pub to: f32,
+    start: Option<Instant>,
+}
+
+impl Tween {
+    pub fn still(to: f32) -> Self {
+        Tween { from: to, to, start: None }
+    }
+
+    pub fn go(&mut self, to: f32, now: Instant) {
+        *self = Tween { from: self.at(now), to, start: Some(now) };
+    }
+
+    pub fn at(&self, now: Instant) -> f32 {
+        let t = ran(self.start, "over", now);
+        if t >= 1. { self.to } else { self.from + (self.to - self.from) * bezier(GLIDE, t) }
+    }
+
+    pub fn done(&self, now: Instant) -> bool {
+        ran(self.start, "over", now) >= 1.
+    }
+
+    /// Yolun iki ucundan büyüğü.
+    pub fn widest(&self) -> f32 {
+        self.from.max(self.to)
+    }
+}
+
+/// `start`'ta başlayan geçişin geçen payı (0→1, eğrisiz).
+pub fn ran(start: Option<Instant>, key: &str, now: Instant) -> f32 {
+    match (start, ms(key)) {
+        (Some(s), t) if t > 0 => (now.saturating_duration_since(s).as_secs_f32() * 1000. / t as f32).min(1.),
+        _ => 1.,
+    }
 }
 
 /// Yanıp sönen parça (yalnız adım değişince çizilir).
@@ -152,6 +224,7 @@ mod tests {
         for c in [GLIDE, OUT, IN] {
             assert!(bezier(c, 0.) < 0.001 && bezier(c, 1.) > 0.999);
         }
+        assert_eq!([mix(0x102030, 0xffffff, 0.), mix(0x102030, 0xffffff, 1.), mix(0, 0x646464, 0.5)], [0x102030, 0xffffff, 0x323232]);
         // Tarayıcıdaki değerler: ease-out(.5) ≈ .685, ease-in(.5) ≈ .315
         assert!((bezier(OUT, 0.5) - 0.685).abs() < 0.01 && (bezier(IN, 0.5) - 0.315).abs() < 0.01);
     }

@@ -18,6 +18,8 @@ pub struct Now {
     videos: HashMap<String, Option<(String, i64)>>,
     /// Videonun penceredeki yeri.
     pub stage: Rc<Cell<Bounds<Pixels>>>,
+    /// Büyük kapak: sayfanın açılışı, şarkı ve değiştiği an.
+    art: (usize, String, Option<Instant>),
     waiting: Option<Instant>,
     /// Sıradaki şarkılar; sıra ya da kitaplık değişince yenilenir.
     songs: Option<(u64, Arc<Vec<String>>, Rc<Vec<Song>>)>,
@@ -112,7 +114,7 @@ impl Ui {
                 .fs(0.76, 1.)
                 .bold()
                 .fg(if me { 0 } else { TEXT3 })
-                .map(|d| if me { d.bg(rgb(0xffffff)) } else { d.hover(|s| s.bg(rgba(HOVER))) })
+                .when(!me, |d| d.hover(|s| s.bg(rgba(HOVER))))
                 .child(label)
                 .on_click(cx.listener(move |u, _, _, cx| u.set_video(video, cx)))
         };
@@ -120,7 +122,7 @@ impl Ui {
         let picks = div()
             .h(rems(2.))
             .flex_none()
-            .when(has, |d| d.child(div().flex().h_full().border_1().border_color(rgb(LINE2)).child(pick("as-song", "ŞARKI", false)).child(pick("as-video", "VİDEO", true))));
+            .when(has, |d| d.child(div().relative().flex().h_full().border_1().border_color(rgb(LINE2)).child(anim::thumb("as", on as usize, 2)).child(pick("as-song", "ŞARKI", false)).child(pick("as-video", "VİDEO", true))));
         let side = w.min(h - 3.).clamp(10., 36.);
         let wide = w.min((h - 3.) * 16. / 9.).clamp(10., 80.);
         let art = match covers::wide(&s.thumb, 720, 720, cx) {
@@ -149,7 +151,19 @@ impl Ui {
                 );
                 div().w(rems(wide)).h(rems(wide * 9. / 16.)).flex_none().child(place.size_full())
             } else {
-                div().size(rems(side)).flex_none().bg(rgb(PANEL)).border_1().border_color(rgb(LINE)).child(art)
+                let art = div().bg(rgb(PANEL)).border_1().border_color(rgb(LINE)).child(art);
+                // Sayfayla birlikte gelirken değil, şarkı değişince büyüyerek belirir.
+                let (seq, now) = (self.layer(Over::Player).seq, cx.background_executor().now());
+                if self.now.art.0 != seq || self.now.art.1 != s.id {
+                    self.now.art = (seq, s.id.clone(), (self.now.art.0 == seq).then_some(now));
+                }
+                let t = anim::ran(self.now.art.2, "over", now);
+                if t < 1. {
+                    window.request_animation_frame();
+                }
+                let t = anim::bezier(GLIDE, t);
+                let art = art.size(relative(0.92 + 0.08 * t)).opacity(t);
+                div().size(rems(side)).flex_none().flex().items_center().justify_center().child(art)
             })
             .into_any_element()
     }
@@ -253,21 +267,21 @@ impl Ui {
         };
         let timed = self.snap.video.is_none() && x.lines.iter().any(|l| l.0.is_some());
         let rows = x.lines.iter().enumerate().map(|(k, (at, t))| {
-            let d = div().id(("lyric", k)).flex_none().px(rems(1.)).py(rems(0.4)).min_h(rems(1.6)).fs(1.05, 1.45).fg(match now {
-                Some(n) if n == k => TEXT,
-                _ if timed => TEXT3,
-                _ => TEXT2,
-            });
-            let d = d.when(now == Some(k), |d| d.bold()).child(t.clone());
-            match *at {
-                Some(at) if timed => d.cursor_pointer().hover(|s| s.text_color(rgb(TEXT))).on_click(cx.listener(move |u, _, _, _| {
+            let d = div().id(("lyric", k)).flex_none().px(rems(1.)).py(rems(0.4)).min_h(rems(1.6)).fs(1.05, 1.45).fg(TEXT2).child(t.clone());
+            if !timed {
+                return d.into_any_element();
+            }
+            let d = match *at {
+                Some(at) => d.cursor_pointer().hover(|s| s.text_color(rgb(TEXT))).on_click(cx.listener(move |u, _, _, _| {
                     if let Some(l) = &mut u.now.lyrics {
                         l.held = None;
                     }
                     post(move |p| p.seek(at));
                 })),
-                _ => d,
-            }
+                None => d,
+            };
+            // Okunan satır aydınlanır; hepsi kalın ki satırlar yeniden bölünmesin.
+            anim::follow(d.bold(), ("lyric-on", k), if now == Some(k) { 1. } else { 0. }, |d, v| d.fg(anim::mix(TEXT3, TEXT, v)))
         });
         let rows: Vec<_> = rows.collect();
         self.page("lyrics")
@@ -368,7 +382,7 @@ impl Ui {
             return div().child(head).child(empty_box("sıra boş")).into_any_element();
         }
         let done: Moved = Rc::new(|u, a, b, _| u.queue_move(a, b));
-        let list = self.windowed("queue", n, ROW * self.dock_size(window).1, &scroll, window, cx, |u, k, cx| {
+        let list = self.windowed("queue", n, ROW * self.slide.zoom(), &scroll, window, cx, |u, k, cx| {
             let look = Look { id: format!("queue-{k}"), scroll: Some(scroll.clone()), sort: Some(done.clone()), ..Default::default() };
             u.song_row(&songs[k], &Ctx { at: At::Queue, k, list: songs.clone() }, look, cx)
         });
@@ -407,6 +421,7 @@ impl Ui {
                     }))
             })
             .collect();
+        let busy = self.now.waiting.is_some();
         let list = Rc::new(v.songs.clone());
         let rows: Vec<AnyElement> = list
             .iter()
@@ -428,7 +443,7 @@ impl Ui {
         } else if rows.is_empty() {
             out = out.child(empty_box(if self.online { "öneri yok" } else { "internet yok" }));
         }
-        out.children(rows).into_any_element()
+        out.child(anim::arrive(div().children(rows), "sugg-in", busy)).into_any_element()
     }
 
     /// Sağdaki panel. Listelerden buraya bırakılan şarkılar sıraya eklenir.
@@ -439,13 +454,19 @@ impl Ui {
             Dock::Lyrics => self.lyrics_panel(cx),
             Dock::Queue => {
                 // Alçak pencerede sıraya yer kalsın; çalma sayfasında kapak zaten ortada.
-                let tall = window.viewport_size().height / window.rem_size() > 50. && !self.is(Over::Player);
+                let tall = window.viewport_size().height / window.rem_size() > 50.;
+                let show = if self.is(Over::Player) { 0. } else { 1. };
+                let side = self.slide.inner / self.slide.zoom() - 2.;
                 let cover = self.snap.current().filter(|_| tall).and_then(|i| song(i)).map(|s| {
                     let art = match covers::picture(&s.thumb, 16., cx) {
                         Some(p) => p.into_any_element(),
                         None => div().size_full().flex().items_center().justify_center().fs(3.5, 1.).fg(LINE2).child("♪").into_any_element(),
                     };
-                    div().px(rems(0.6)).child(div().w_full().aspect_square().bg(rgb(PANEL)).border_1().border_color(rgb(LINE)).child(art))
+                    let art = div().size(rems(side)).bg(rgb(PANEL)).border_1().border_color(rgb(LINE)).child(art);
+                    // Çalma sayfası açılınca kapak yukarı toplanır; altındaki boşluk da onunla gider.
+                    anim::follow(div().flex_none().overflow_hidden().px(rems(0.6)).child(art), "dock-cover", show, move |d, v| {
+                        d.h(rems(side * v.max(0.))).mb(rems(-1.2 * (1. - v)))
+                    })
                 });
                 let queue = self.queue_panel(window, cx);
                 let sugg = self.suggest_panel(cx);
@@ -453,7 +474,9 @@ impl Ui {
             }
         };
         let target = self.drag.as_ref().is_some_and(|d| d.over == Some(Target::Queue) && d.sort.as_ref().is_none_or(|s| s.key != "queue"));
-        let (w, zoom) = self.dock_size(window);
+        let (w, zoom) = (self.slide.inner, self.slide.zoom());
+        // Sekme değişince içerik belirir.
+        let body = play(div().relative().size_full().child(body), ("dock-body", tab as usize), "tab", OUT, |d, t| d.opacity(t).top(px(10. * (1. - t))));
         let panel = div()
             .id("dock")
             .w(window.rem_size() * w)

@@ -168,7 +168,7 @@ impl Ui {
 
     /// Listenin satır yüksekliği; sıra büyük sayfada iri çizilir.
     fn row_height(&self, key: &str, window: &Window) -> f32 {
-        parts::ROW * f32::from(window.rem_size()) * if key == "queue" { self.dock_size(window).1 } else { 1. }
+        parts::ROW * f32::from(window.rem_size()) * if key == "queue" { self.slide.zoom() } else { 1. }
     }
 
     /// Satıra basıldı. Seçili satırsa seçimin tamamı taşınır.
@@ -297,7 +297,8 @@ impl Ui {
             if k >= 1. {
                 self.glide = None;
             }
-            window.request_animation_frame();
+            // Kayan alan başka parçada olabilir: hepsi yenilenir.
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         if self.drag.is_some() {
             cx.on_next_frame(window, |u, _, cx| u.drag_step(cx));
@@ -330,9 +331,73 @@ impl Ui {
     }
 }
 
+thread_local! {
+    /// Tekerlekten gelip henüz kaydırılmamış yol ve son adımın zamanı.
+    static WHEEL: Cell<(Point<Pixels>, Option<Instant>)> = Cell::default();
+}
+
+/// Tekerleğin çentikleri tek sıçrama yerine karelere yayılır; bütün kayan alanlarda geçerli.
+pub fn smooth_wheel() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |_, _, window, _| {
+            let line = window.line_height();
+            window.on_mouse_event(move |e: &gpui::ScrollEvent, phase, window, cx| {
+                // Dokunmatik yüzey (ve aşağıda yayılan adımlar) piksel verir: olduğu gibi geçer.
+                if !phase.capture() || e.delta.precise() || cx.reduce_motion() {
+                    return;
+                }
+                cx.stop_propagation();
+                let (rest, at) = WHEEL.get();
+                let add = e.delta.pixel_delta(line);
+                // Yön değişince eskisi beklenmez.
+                let join = |rest: Pixels, add: Pixels| if f32::from(rest) * f32::from(add) < 0. { add } else { rest + add };
+                WHEEL.set((point(join(rest.x, add.x), join(rest.y, add.y)), at.or(Some(cx.background_executor().now()))));
+                if at.is_none() {
+                    window.on_next_frame(wheel_step);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
+/// Kalan yolun `secs` saniyede gidilecek kısmı; bir pikselin altı birden biter.
+fn wheel_part(rest: f32, secs: f32) -> f32 {
+    if rest.abs() < 1. { rest } else { rest * (1. - (-secs / 0.06).exp()) }
+}
+
+fn wheel_step(window: &mut Window, cx: &mut gpui::App) {
+    let (rest, at) = WHEEL.get();
+    let now = cx.background_executor().now();
+    let secs = at.map_or(0., |t| now.saturating_duration_since(t).as_secs_f32()).max(0.004);
+    let go = point(px(wheel_part(rest.x.into(), secs)), px(wheel_part(rest.y.into(), secs)));
+    let left = rest - go;
+    let more = left != Point::default();
+    WHEEL.set((left, more.then_some(now)));
+    if more {
+        window.on_next_frame(wheel_step);
+    }
+    let e = gpui::ScrollEvent { position: window.mouse_position(), delta: gpui::ScrollDelta::Pixels(go), modifiers: window.modifiers(), ..Default::default() };
+    window.dispatch_event(gpui::PlatformInput::Scroll(e), cx);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_covers_the_whole_way() {
+        for hz in [60., 180.] {
+            let (mut rest, mut frames) = (-51.0_f32, 0);
+            while rest != 0. {
+                rest -= wheel_part(rest, 1. / hz);
+                frames += 1;
+            }
+            assert!((0.15..0.35).contains(&(frames as f32 / hz)), "{hz} Hz: {frames} kare");
+        }
+    }
 
     #[test]
     fn shift_selects_both_ways() {

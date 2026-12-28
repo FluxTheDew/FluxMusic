@@ -571,11 +571,12 @@ impl Ui {
 }
 
 pub fn big_tab(id: impl Into<gpui::ElementId>, t: &'static str, on: bool, fs: f32) -> gpui::Stateful<gpui::Div> {
+    let line = div().absolute().left_0().bottom_0().h(px(3.)).bg(rgb(TEXT));
     tappable(id, t)
+        .relative()
         .pt(rems(0.5))
-        .pb(rems(0.75))
-        .border_b(px(3.))
-        .border_color(if on { rgb(TEXT) } else { rgba(0) })
+        .pb(rems(0.95))
+        .child(anim::follow(line, "line", if on { 1. } else { 0. }, |d, v| d.w(relative(v.clamp(0., 1.)))))
         .fs(fs, 1.2)
         .bold()
         .fg(if on { TEXT } else { TEXT3 })

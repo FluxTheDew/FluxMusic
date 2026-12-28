@@ -146,11 +146,16 @@ pub fn icon(name: &'static str, rem: f32, color: u32) -> AnyElement {
 
 /// Ekran okuyucu etiketi + el imleci: tıklanan her kutu bundan geçer.
 pub fn tappable(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    div().id(id).cursor_pointer().role(gpui::Role::Button).aria_label(label)
+    div().id(id).cursor_pointer().active(|s| s.opacity(0.6)).role(gpui::Role::Button).aria_label(label)
 }
 
 /// Kare ikon düğmesi (`side` rem).
 pub fn icon_btn(id: impl Into<ElementId>, name: &'static str, label: &'static str, side: f32, size: f32, color: u32) -> Stateful<Div> {
+    square_btn(id, label, side).child(icon(name, size, color))
+}
+
+/// İçi boş kare düğme; adı üstüne gelince yazar.
+pub fn square_btn(id: impl Into<ElementId>, label: &'static str, side: f32) -> Stateful<Div> {
     tappable(id, label)
         .size(rems(side))
         .flex_none()
@@ -158,7 +163,6 @@ pub fn icon_btn(id: impl Into<ElementId>, name: &'static str, label: &'static st
         .items_center()
         .justify_center()
         .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(label).build(w, cx))
-        .child(icon(name, size, color))
 }
 
 /// Kare yazı düğmesi (✕ ＋ ⋯ gibi).

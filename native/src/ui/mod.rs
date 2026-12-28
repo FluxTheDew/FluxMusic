@@ -6,6 +6,8 @@ mod bar;
 mod covers;
 mod film;
 mod frame;
+#[cfg(all(test, target_os = "linux"))]
+mod frames;
 mod gesture;
 mod home;
 mod library;
@@ -162,6 +164,8 @@ pub struct Ui {
     glide: Option<(ScrollHandle, Point<Pixels>, Point<Pixels>, Instant)>,
     /// Sağdaki sıra paneli açık.
     dock: Option<Dock>,
+    /// Panelin eni ve sayfa geçişi (frame.rs).
+    slide: frame::Slide,
     picks: Option<Picks>,
     press: Option<Press>,
     drag: Option<Drag>,
@@ -170,6 +174,8 @@ pub struct Ui {
     mouse: Point<Pixels>,
     toast: Option<Toast>,
     menu: Option<menu::Menu>,
+    /// Kapanırken solan menü.
+    menu_out: Option<menu::Menu>,
     modal: Option<menu::Pop<menu::Modal>>,
     ask: Entity<InputState>,
     search_box: Entity<InputState>,
@@ -237,9 +243,10 @@ fn last_bounds(cx: &App) -> WindowBounds {
     if v.get(2) == Some(&1.) { WindowBounds::Maximized(b) } else { WindowBounds::Windowed(b) }
 }
 
-/// Kök: içerik önbellekli çizilir; saniyede birkaç kez ilerleyen çubuk onu yeniden çizdirmez.
+/// Kök: parçalar önbellekli çizilir; saniyede birkaç kez ilerleyen çubuk onları yeniden çizdirmez.
 struct Shell {
     ui: Entity<Ui>,
+    frame: Entity<frame::Frame>,
     film: Entity<film::Film>,
     bar: Entity<bar::Bar>,
 }
@@ -248,6 +255,9 @@ impl Shell {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let ui = cx.new(|cx| Ui::new(window, cx));
         let bar = cx.new(|cx| bar::Bar::new(ui.clone(), cx));
+        let frame = cx.new(|cx| frame::Frame::new(ui.clone(), cx));
+        // Menüleri ve pencereleri kök çizer.
+        cx.observe(&ui, |_, _, cx| cx.notify()).detach();
         let film = cx.new(|cx| film::Film::new(ui.clone(), cx));
         ui.read(cx).focus.clone().focus(window, cx);
         cx.observe_window_bounds(window, |_, window, _| {
@@ -258,7 +268,7 @@ impl Shell {
             PREFS.set("window", &format!("{} {} {max}", f32::from(b.size.width).round(), f32::from(b.size.height).round()));
         })
         .detach();
-        Shell { ui, film, bar }
+        Shell { ui, frame, film, bar }
     }
 }
 
@@ -279,9 +289,10 @@ impl Render for Shell {
             .track_focus(&focus)
             .on_key_down(move |e, window, cx| ui.update(cx, |u, cx| u.key(e, window, cx)))
             .child(self.film.clone())
-            .child(gpui::AnyView::from(self.ui.clone()).cached(StyleRefinement::default().w_full().flex_1().min_h_0()))
+            .child(gpui::AnyView::from(self.frame.clone()).cached(StyleRefinement::default().w_full().flex_1().min_h_0()))
             .child(self.bar.clone())
             .children(over)
+            .child(gesture::smooth_wheel())
     }
 }
 
@@ -366,6 +377,7 @@ impl Ui {
                 Some("lyrics") => Some(Dock::Lyrics),
                 _ => Some(Dock::Queue),
             },
+            slide: frame::Slide::default(),
             picks: None,
             press: None,
             drag: None,
@@ -373,6 +385,7 @@ impl Ui {
             mouse: Point::default(),
             toast: None,
             menu: None,
+            menu_out: None,
             modal: None,
             ask,
             search_box,
@@ -602,6 +615,7 @@ impl Ui {
         self.mode = mode;
         PREFS.set("mode", if mode == Mode::Sc { "sc" } else { "yt" });
         self.close_all(cx);
+        self.tab_seq = self.next_seq();
         if mode == Mode::Yt && self.tab == Tab::Feed {
             self.go(Tab::Home, cx);
         }

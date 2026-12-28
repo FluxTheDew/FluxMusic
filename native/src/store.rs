@@ -457,6 +457,9 @@ pub fn cover_file(pid: &str) -> PathBuf {
 /// Ağ kartlarından biri açık mı? (Uçak modu, çekilmiş kablo.) Saniyede bir okunur.
 // shortcut: ağa bağlı ama internetsiz olmayı görmez; o durumda isteklerin kendi hatası görünür.
 pub fn online() -> bool {
+    if cfg!(test) {
+        return false;
+    }
     static LAST: Mutex<Option<(std::time::Instant, bool)>> = Mutex::new(None);
     let mut last = lock(&LAST);
     if let Some((at, on)) = *last && at.elapsed().as_secs() < 1 {

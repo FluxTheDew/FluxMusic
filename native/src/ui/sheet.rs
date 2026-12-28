@@ -20,7 +20,7 @@ pub struct Sheet {
     /// Sayfanın kimliği: gelen yanıt hâlâ bu sayfanın mı, kaydırma yeri nerede.
     pub key: usize,
     /// Her girişte değişir: geçiş yeniden oynar.
-    seen: usize,
+    pub seen: usize,
     pub name: String,
     thumb: String,
     sub: String,
@@ -330,17 +330,15 @@ impl Ui {
 
     // --- çizim --------------------------------------------------------------------------------------------------
 
-    /// Sayfa ve geçişin sıra numarası.
-    pub fn sheet_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, usize) {
-        let Some(s) = self.sheets.last().cloned() else { return (div().into_any_element(), 0) };
+    pub fn sheet_page(&mut self, s: &Sheet, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let body = if let Some(a) = s.sound.clone() {
-            self.sound_artist(&s, a, window, cx)
+            self.sound_artist(s, a, window, cx)
         } else if let Some(p) = s.page.clone().filter(|_| s.busy.is_none()) {
-            self.yt_artist(&s, p, window, cx)
+            self.yt_artist(s, p, window, cx)
         } else {
-            self.list_page(&s, window, cx)
+            self.list_page(s, window, cx)
         };
-        (body, s.seen)
+        anim::arrive(div().size_full().child(body), "sheet-in", s.busy.is_some())
     }
 
     fn sheet_menu(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {

@@ -82,6 +82,12 @@ pub fn post(f: impl FnOnce(&mut Player) + Send + 'static) {
     }
 }
 
+/// Oynatıcı olmadan çalan bir şey varmış gibi göster.
+#[cfg(all(test, target_os = "linux"))]
+pub fn pretend(s: Snapshot) {
+    *lock(SNAP.get_or_init(Mutex::default)) = s;
+}
+
 pub fn snapshot() -> Snapshot {
     SNAP.get().map(|s| lock(s).clone()).unwrap_or_default()
 }

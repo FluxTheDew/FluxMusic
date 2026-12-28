@@ -287,6 +287,7 @@ impl Ui {
         }
         let wait = self.home.busy.filter(|b| b.1).map(|b| b.0).or(mood.filter(|m| m.1.is_none()).and(Some(self.home_clock())));
         page = page.children(wait.map(anim::spinner));
+        let busy = wait.is_some();
         if secs.is_empty() {
             let yt_in = yt::logged_in();
             return page
@@ -315,7 +316,7 @@ impl Ui {
                 .into_any_element();
         }
         let shelves: Vec<AnyElement> = secs.iter().map(|s| self.shelf(s, side, inner, cx)).collect();
-        page.child(div().flex().flex_col().gap(rems(2.6)).children(shelves)).into_any_element()
+        page.child(anim::arrive(div().flex().flex_col().gap(rems(2.6)).children(shelves), "shelves", busy)).into_any_element()
     }
 
     /// Ruh hali beklerken geçen süre için sabit başlangıç.

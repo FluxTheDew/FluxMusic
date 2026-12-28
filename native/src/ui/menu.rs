@@ -16,6 +16,7 @@ pub struct Menu {
     art: Option<String>,
     items: Vec<Entry>,
     at: Point<Pixels>,
+    seq: usize,
 }
 
 #[derive(Clone)]
@@ -60,12 +61,17 @@ impl Ui {
     // --- açma / kapama ------------------------------------------------------------------------------------
 
     fn open_menu(&mut self, title: impl Into<String>, sub: impl Into<String>, art: Option<String>, items: Vec<Entry>, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        self.menu = Some(Menu { title: title.into(), sub: sub.into(), art, items, at: at.unwrap_or(self.mouse) });
+        let seq = self.next_seq();
+        self.menu = Some(Menu { seq, title: title.into(), sub: sub.into(), art, items, at: at.unwrap_or(self.mouse) });
         cx.notify();
     }
 
     pub fn close_menu(&mut self, cx: &mut Context<Self>) {
-        self.menu = None;
+        if let Some(m) = self.menu.take() {
+            let seq = m.seq;
+            self.menu_out = Some(m);
+            self.later(anim::ms("menu"), move |u, _| u.menu_out = u.menu_out.take().filter(|m| m.seq != seq), cx);
+        }
         cx.notify();
     }
 
@@ -501,8 +507,8 @@ impl Ui {
     /// Pencerenin tamamını örten menü ve pencereler.
     pub fn popups(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = vec![];
-        if let Some(m) = &self.menu {
-            out.push(self.menu_view(m, window, cx));
+        for (m, gone) in [(&self.menu_out, true), (&self.menu, false)] {
+            out.extend(m.as_ref().map(|m| self.menu_view(m, gone, window, cx)));
         }
         if let Some(m) = &self.modal {
             out.push(self.modal_view(m, cx));
@@ -510,7 +516,7 @@ impl Ui {
         out
     }
 
-    fn menu_view(&self, m: &Menu, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn menu_view(&self, m: &Menu, gone: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let head = div()
             .flex()
             .flex_none()
@@ -543,6 +549,10 @@ impl Ui {
                 .child(div().w(rems(1.2)).flex_none().flex().justify_center().fg(RED).child(it.glyph))
                 .child(div().flex_1().min_w_0().truncate().child(it.label.clone()))
                 .on_click(cx.listener(move |u, _, window, cx| {
+                    // Solarken gelen ikinci tık işi yeniden yapmasın.
+                    if u.menu.is_none() {
+                        return;
+                    }
                     u.close_menu(cx);
                     run(u, window, cx);
                 }))
@@ -551,7 +561,7 @@ impl Ui {
             .id("menu")
             .flex()
             .flex_col()
-            .occlude()
+            .when(!gone, |d| d.occlude())
             .overflow_y_scroll()
             .min_w(rems(15.))
             .max_w(rems(22.))
@@ -563,6 +573,14 @@ impl Ui {
             .shadow_lg()
             .child(head)
             .children(items);
+        let list = play(div().relative().child(list), ("menu-pop", m.seq * 2 + gone as usize), "menu", if gone { IN } else { GLIDE }, move |d, t| {
+            let t = if gone { 1. - t } else { t };
+            d.opacity(t).top(px(-10. * (1. - t)))
+        });
+        let list = gpui::anchored().position(m.at).snap_to_window_with_margin(px(4.)).child(list);
+        if gone {
+            return div().absolute().inset_0().child(list).into_any_element();
+        }
         div()
             .id("scrim")
             .absolute()
@@ -570,7 +588,7 @@ impl Ui {
             .occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(|u, _, _, cx| u.close_menu(cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|u, _, _, cx| u.close_menu(cx)))
-            .child(gpui::anchored().position(m.at).snap_to_window_with_margin(px(4.)).child(list))
+            .child(list)
             .into_any_element()
     }
 

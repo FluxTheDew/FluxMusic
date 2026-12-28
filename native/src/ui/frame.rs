@@ -4,21 +4,171 @@ use super::*;
 
 /// Sol menünün ve sağdaki sıra panelinin eni (rem).
 const SIDE: f32 = 15.;
+/// Üst çubuğun yüksekliği (rem).
+const TOP: f32 = 3.4;
 pub const DOCK: f32 = 21.;
+
+/// Ortadaki sayfa.
+#[derive(Clone)]
+enum View {
+    Tab(Tab),
+    Sheet(sheet::Sheet),
+    Settings,
+    Player,
+}
+
+/// Sayfa geçişi: sekme belirir; liste ve ayarlar sağdan, çalma sayfası alttan kayar.
+struct Turn {
+    /// Altta kalan ya da kayıp giden eski sayfa ve sırası; sekmeler arasında yok.
+    old: Option<(View, usize)>,
+    /// Eski sayfa kapanıyor: üstte o kayar.
+    back: bool,
+    up: bool,
+    start: Instant,
+}
+
+/// Süren geçişler.
+#[derive(Default)]
+pub struct Slide {
+    shown: Option<(View, usize)>,
+    turn: Option<Turn>,
+    /// Panelin eni (rem) ve ona göre belirlendiği durum: (açık, büyük sayfada).
+    dock: Option<(anim::Tween, (bool, bool))>,
+    /// Kapanırken gösterilen sekme.
+    last: Option<Dock>,
+    /// Panelin içeriğinin eni (rem).
+    pub inner: f32,
+}
+
+impl Slide {
+    /// Panel içeriğinin büyütmesi: geniş panelde iri.
+    pub fn zoom(&self) -> f32 {
+        (self.inner / DOCK).clamp(1., 1.2)
+    }
+}
 
 impl Ui {
     /// Sayfanın eni (rem).
     pub fn width(&self, window: &Window) -> f32 {
-        window.viewport_size().width / window.rem_size() - SIDE - if self.dock.is_some() { self.dock_size(window).0 } else { 0. }
+        window.viewport_size().width / window.rem_size() - SIDE - if self.dock.is_some() { self.dock_width(window) } else { 0. }
     }
 
-    /// Sağ panelin eni (rem) ve içeriğinin büyütmesi: büyük kapaklı sayfada geniş ve iri.
-    pub fn dock_size(&self, window: &Window) -> (f32, f32) {
+    /// Sağ panelin geçiş bitince alacağı en (rem): büyük kapaklı sayfada geniş.
+    fn dock_width(&self, window: &Window) -> f32 {
         if !self.is(Over::Player) || self.track_open() {
-            return (DOCK, 1.);
+            return DOCK;
         }
-        let w = ((window.viewport_size().width / window.rem_size() - SIDE) * 0.4).clamp(DOCK, 40.);
-        (w, (w / DOCK).min(1.2))
+        ((window.viewport_size().width / window.rem_size() - SIDE) * 0.4).clamp(DOCK, 40.)
+    }
+
+    /// En üstteki sayfa ve sırası.
+    fn view(&self) -> (View, usize) {
+        let top = Over::ALL.into_iter().rev().find(|o| self.is(*o));
+        match (top, self.sheets.last()) {
+            (Some(o @ Over::Player), _) => (View::Player, self.layer(o).seq),
+            (Some(o @ Over::Settings), _) => (View::Settings, self.layer(o).seq),
+            (Some(Over::Sheet), Some(s)) => (View::Sheet(s.clone()), s.seen),
+            _ => (View::Tab(self.tab), self.tab_seq),
+        }
+    }
+
+    fn draw(&mut self, v: &View, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match v {
+            View::Player if self.track_open() => self.track_page(window, cx),
+            View::Player => self.cover_page(window, cx),
+            View::Settings => self.settings_page(cx),
+            View::Sheet(s) => self.sheet_page(s, window, cx),
+            View::Tab(Tab::Home) => self.home_page(window, cx),
+            View::Tab(Tab::Feed) => self.feed_page(window, cx),
+            View::Tab(Tab::Search) => self.search_page(window, cx),
+            View::Tab(Tab::Lib) => self.lib_page(window, cx),
+        }
+    }
+
+    /// Ortadaki sayfa; değiştiyse geçişiyle.
+    fn pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let now = cx.background_executor().now();
+        let (view, seq) = self.view();
+        let old = self.slide.shown.replace((view.clone(), seq)).filter(|o| o.1 != seq);
+        if let Some(old) = old {
+            let rank = |v: &View| match v {
+                View::Tab(_) => 0,
+                View::Sheet(_) => 1,
+                View::Settings => 2,
+                View::Player => 3,
+            };
+            let (a, b) = (rank(&old.0), rank(&view));
+            let back = match &old.0 {
+                // Listeden listeye: eskisi altta duruyorsa üstüne açıldı.
+                View::Sheet(s) if a == b => !self.sheets.iter().any(|x| x.key == s.key),
+                _ => b < a,
+            };
+            self.slide.turn = Some(Turn { up: a.max(b) == 3, old: (a.max(b) > 0).then_some(old), back, start: now });
+        }
+        let wrap = |seq: usize| div().id(("page", seq)).absolute().size_full();
+        let Some(Turn { old, back, up, start }) = self.slide.turn.take() else { return vec![wrap(seq).child(self.draw(&view, window, cx)).into_any_element()] };
+        let t = anim::ran(Some(start), if old.is_some() { "over" } else { "tab" }, now);
+        let page = wrap(seq).child(self.draw(&view, window, cx));
+        if t >= 1. {
+            return vec![page.into_any_element()];
+        }
+        window.request_animation_frame();
+        let Some((o, k)) = &old else {
+            let t = anim::bezier(OUT, t);
+            self.slide.turn = Some(Turn { old, back, up, start });
+            return vec![page.opacity(t).top(px(10. * (1. - t))).into_any_element()];
+        };
+        let gone = wrap(*k).child(self.draw(o, window, cx));
+        self.slide.turn = Some(Turn { old, back, up, start });
+        let (under, over) = if back { (page, gone) } else { (gone, page) };
+        // Ne kadarı dışarıda.
+        let off = if back { anim::bezier(IN, t) } else { 1. - anim::bezier(GLIDE, t) };
+        let over = over.bg(rgb(BG)).occlude().map(|d| if up { d.top(relative(off)) } else { d.left(relative(off)).opacity(1. - 0.6 * off) });
+        vec![under.into_any_element(), over.into_any_element()]
+    }
+
+    /// Sağ panelin o anki eni (rem); açılıp kapanırken ve genişlerken kayar. Kapalıysa None.
+    fn dock_shown(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<f32> {
+        let now = cx.background_executor().now();
+        let state = (self.dock.is_some(), self.is(Over::Player));
+        let to = if state.0 { self.dock_width(window) } else { 0. };
+        let (mut w, was) = self.slide.dock.unwrap_or((anim::Tween::still(to), state));
+        if was != state && w.to != to {
+            w.go(to, now);
+        }
+        // Pencere boyutu değişti: beklemeden uy.
+        w.to = to;
+        self.slide.dock = Some((w, state));
+        self.slide.last = self.dock.or(self.slide.last);
+        let shown = w.at(now);
+        if !w.done(now) {
+            window.request_animation_frame();
+        } else if !state.0 {
+            return None;
+        }
+        // Açılıp kapanırken içerik sıkışmaz, kenardan kayar.
+        self.slide.inner = if shown < DOCK { w.widest().max(DOCK) } else { shown };
+        Some(shown)
+    }
+
+    /// Bildirim; pencerenin sağ altında.
+    fn toast_view(&self) -> Option<AnyElement> {
+        let t = self.toast.as_ref()?;
+        let el = div()
+            .px(rems(0.9))
+            .py(rems(0.55))
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgba(if t.bad { RED_LINE } else { ACCENT_LINE }))
+            .fs(0.82, 1.3)
+            .fg(if t.bad { RED } else { TEXT })
+            .flex()
+            .child(div().fg(RED).flex_none().child("> "))
+            .child(div().min_w_0().child(t.text.clone()));
+        let rise = |d: gpui::Div, off: f32| d.opacity(1. - off).mt(rems(off)).mb(rems(-off));
+        let id = ("toast", t.seq * 2 + t.out as usize);
+        let el = if t.out { play(el, id, "toast", IN, rise) } else { play(el, id, "toast", OUT, move |d, t| rise(d, 1. - t)) };
+        Some(div().absolute().right(rems(1.)).bottom(rems(0.9)).max_w(rems(26.)).child(el).into_any_element())
     }
 
     fn topbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -30,7 +180,8 @@ impl Ui {
             .flex_none()
             .items_center()
             .gap(rems(0.6))
-            .h(rems(3.4))
+            .w_full()
+            .h(rems(TOP))
             .px(rems(1.))
             .border_b_1()
             .border_color(rgb(LINE))
@@ -90,9 +241,10 @@ impl Ui {
                 .gap(rems(0.7))
                 .h(rems(2.1))
                 .px(rems(0.7))
+                .relative()
                 .border_l_2()
-                .border_color(rgba(if on { 0xff2a3dff } else { 0 }))
-                .when(on, |d| d.bg(rgba(ACCENT_SOFT)))
+                .border_color(rgba(0))
+                .child(anim::mark((id, 1usize), on))
                 .hover(|s| s.bg(rgba(HOVER)))
                 .fs(0.82, 1.)
                 .fg(if on { TEXT } else { TEXT2 })
@@ -124,7 +276,7 @@ impl Ui {
                 .fs(0.68, 1.)
                 .bold()
                 .fg(if on { 0 } else { TEXT3 })
-                .map(|d| if on { d.bg(rgb(0xffffff)) } else { d.hover(|s| s.bg(rgba(HOVER))) })
+                .when(!on, |d| d.hover(|s| s.bg(rgba(HOVER))))
                 .child(icon(ic, 1.1, if on { 0 } else { TEXT3 }))
                 .child(label)
                 .on_click(cx.listener(move |u, _, w, cx| u.set_mode(mode, w, cx)))
@@ -149,8 +301,10 @@ impl Ui {
                     .flex_none()
                     .mx(rems(0.7))
                     .mb(rems(0.7))
+                    .relative()
                     .border_1()
                     .border_color(rgb(LINE2))
+                    .child(anim::thumb("mode", (self.mode == Mode::Sc) as usize, 2))
                     .child(sw("mode-yt", "yt", "YT MUSIC", Mode::Yt))
                     .child(sw("mode-sc", "sc", "SOUNDCLOUD", Mode::Sc)),
             )
@@ -227,61 +381,80 @@ impl Ui {
     }
 }
 
-impl Render for Ui {
+/// Pencerenin ayrı çizilen parçası: birinde süren geçiş ötekileri yeniden çizdirmez.
+struct Pane {
+    ui: Entity<Ui>,
+    draw: fn(&mut Ui, &mut Window, &mut Context<Ui>) -> AnyElement,
+}
+
+impl Render for Pane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let draw = self.draw;
+        self.ui.clone().update(cx, |u, cx| draw(u, window, cx))
+    }
+}
+
+/// Çalar çubuğunun üstünde kalan her şey.
+pub struct Frame {
+    ui: Entity<Ui>,
+    side: Entity<Pane>,
+    top: Entity<Pane>,
+    page: Entity<Pane>,
+    dock: Entity<Pane>,
+}
+
+impl Frame {
+    pub fn new(ui: Entity<Ui>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&ui, |_, _, cx| cx.notify()).detach();
+        let pane = |draw, cx: &mut Context<Self>| {
+            let ui = ui.clone();
+            cx.new(|cx| {
+                cx.observe(&ui, |_, _, cx| cx.notify()).detach();
+                Pane { ui, draw }
+            })
+        };
+        Frame {
+            side: pane(|u, _, cx| u.sidebar(cx), cx),
+            top: pane(|u, _, cx| u.topbar(cx), cx),
+            page: pane(|u, window, cx| div().size_full().relative().overflow_hidden().children(u.pages(window, cx)).into_any_element(), cx),
+            dock: pane(|u, window, cx| u.dock_panel(u.slide.last.unwrap_or(Dock::Queue), window, cx), cx),
+            ui,
+        }
+    }
+}
+
+impl Render for Frame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sharp = window.scale_factor() > 1.1;
         if cx.global::<covers::Covers>().sharp != sharp {
             cx.global_mut::<covers::Covers>().sharp = sharp;
         }
-        if std::mem::take(&mut self.clear_comment) {
-            self.comment_box.update(cx, |c, cx| c.set_value("", window, cx));
-        }
-        // En üstteki sayfa; altındakiler çizilmez.
-        let (page, seq) = match Over::ALL.into_iter().rev().find(|o| self.is(*o)) {
-            Some(Over::Player) => {
-                let page = if self.track_open() { self.track_page(window, cx) } else { self.cover_page(window, cx) };
-                (page, self.layer(Over::Player).seq)
+        let rem = window.rem_size();
+        let (dock, inner, over) = self.ui.update(cx, |u, cx| {
+            if std::mem::take(&mut u.clear_comment) {
+                u.comment_box.update(cx, |c, cx| c.set_value("", window, cx));
             }
-            Some(Over::Settings) => (self.settings_page(cx), self.layer(Over::Settings).seq),
-            Some(Over::Sheet) => self.sheet_page(window, cx),
-            None => {
-                let page = match self.tab {
-                    Tab::Home => self.home_page(window, cx),
-                    Tab::Feed => self.feed_page(window, cx),
-                    Tab::Search => self.search_page(window, cx),
-                    Tab::Lib => self.lib_page(window, cx),
-                };
-                (page, self.tab_seq)
-            }
-        };
-        let page = play(div().absolute().size_full().child(page), ("page", seq), "tab", OUT, |d, t| d.opacity(t));
-        let toast = self.toast.as_ref().map(|t| {
-            let el = div()
-                .px(rems(0.9))
-                .py(rems(0.55))
-                .bg(rgb(PANEL))
-                .border_1()
-                .border_color(rgba(if t.bad { RED_LINE } else { ACCENT_LINE }))
-                .fs(0.82, 1.3)
-                .fg(if t.bad { RED } else { TEXT })
-                .flex()
-                .child(div().fg(RED).flex_none().child("> "))
-                .child(div().min_w_0().child(t.text.clone()));
-            let rise = |d: gpui::Div, off: f32| d.opacity(1. - off).mt(rems(off)).mb(rems(-off));
-            let id = ("toast", t.seq * 2 + t.out as usize);
-            let el = if t.out { play(el, id, "toast", IN, rise) } else { play(el, id, "toast", OUT, move |d, t| rise(d, 1. - t)) };
-            div().absolute().right(rems(1.)).bottom(rems(0.9)).max_w(rems(26.)).child(el)
+            let dock = u.dock_shown(window, cx);
+            (dock, u.slide.inner, [u.toast_view(), u.drag_tag(), Some(u.gestures(window, cx).into_any_element())])
         });
-        let dock = self.dock.map(|d| self.dock_panel(d, window, cx));
+        let pane = |p: &Entity<Pane>, s: StyleRefinement| gpui::AnyView::from(p.clone()).cached(s);
+        let style = StyleRefinement::default;
         div()
             .size_full()
             .relative()
             .flex()
-            .child(self.sidebar(cx))
-            .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(self.topbar(cx)).child(div().flex_1().min_h_0().relative().overflow_hidden().child(page)))
-            .children(dock)
-            .children(toast)
-            .children(self.drag_tag())
-            .child(self.gestures(window, cx))
+            .child(pane(&self.side, style().flex_none().w(rems(SIDE)).h_full()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(pane(&self.top, style().flex_none().w_full().h(rems(TOP))))
+                    .child(pane(&self.page, style().flex_1().min_h_0().w_full())),
+            )
+            .children(dock.map(|w| div().flex_none().h_full().overflow_hidden().w(rem * w).child(pane(&self.dock, style().w(rem * inner).h_full()))))
+            .children(over.into_iter().flatten())
     }
 }

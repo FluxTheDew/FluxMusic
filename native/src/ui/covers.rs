@@ -1,11 +1,12 @@
 //! Kapak resimleri: arka planda indirilir, küçültülür, diskte ve bellekte (sınırlı) tutulur.
 
+use super::anim::{OUT, play};
 use super::theme::{LINE, PANEL};
 use crate::store::{cover_file, dir, lock, write_atomic};
 use crate::yt::{HTTP, sized};
 use futures::StreamExt;
 use gpui::prelude::*;
-use gpui::{App, Div, Global, Img, ObjectFit, RenderImage, div, img, rems, rgb};
+use gpui::{AnyElement, App, Div, Global, ObjectFit, RenderImage, SharedString, div, img, rems, rgb};
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::sync::mpsc::{Sender, channel};
@@ -81,7 +82,8 @@ pub fn init(cx: &mut App) {
 }
 
 impl Covers {
-    fn get(&mut self, url: &str, w: u32, h: u32) -> Option<Arc<RenderImage>> {
+    /// Resim ve daha yeni mi geldiği.
+    fn get(&mut self, url: &str, w: u32, h: u32) -> Option<(Arc<RenderImage>, bool)> {
         let key = (url.to_owned(), w, h);
         let slot = self.map.entry(key.clone()).or_insert_with(|| {
             let _ = self.ask.send(key.clone());
@@ -93,7 +95,7 @@ impl Covers {
             slot.asked = Instant::now();
             let _ = self.ask.send(key);
         }
-        slot.image.clone()
+        slot.image.clone().map(|i| (i, slot.asked.elapsed() < Duration::from_millis(250)))
     }
 
     fn evict(&mut self) -> Vec<Arc<RenderImage>> {
@@ -148,19 +150,22 @@ fn bucket(side: f32, sharp: bool) -> u32 {
     if sharp { n * 2 } else { n }
 }
 
-fn find(url: &str, w: u32, h: u32, cx: &mut App) -> Option<Arc<RenderImage>> {
-    if url.is_empty() { None } else { cx.global_mut::<Covers>().get(url, w, h) }
+fn find(url: &str, w: u32, h: u32, cx: &mut App) -> Option<AnyElement> {
+    let (i, new) = if url.is_empty() { None } else { cx.global_mut::<Covers>().get(url, w, h) }?;
+    let i = img(i).size_full().object_fit(ObjectFit::Cover);
+    // Yeni gelen birden belirmesin.
+    Some(if new { play(i, SharedString::from(url.to_owned()), "tab", OUT, |i, t| i.opacity(t)) } else { i.into_any_element() })
 }
 
 /// Kapak resmi, kutusunu doldurur. `side`: yaklaşık kenar (rem).
-pub fn picture(url: &str, side: f32, cx: &mut App) -> Option<Img> {
+pub fn picture(url: &str, side: f32, cx: &mut App) -> Option<AnyElement> {
     let n = bucket(side, cx.global::<Covers>().sharp);
-    find(url, n, n, cx).map(|i| img(i).size_full().object_fit(ObjectFit::Cover))
+    find(url, n, n, cx)
 }
 
 /// Geniş resim (sanatçı kapağı, video rafı).
-pub fn wide(url: &str, w: u32, h: u32, cx: &mut App) -> Option<Img> {
-    find(url, w, h, cx).map(|i| img(i).size_full().object_fit(ObjectFit::Cover))
+pub fn wide(url: &str, w: u32, h: u32, cx: &mut App) -> Option<AnyElement> {
+    find(url, w, h, cx)
 }
 
 /// `side` rem'lik kare kapak; gelene kadar boş kutu.

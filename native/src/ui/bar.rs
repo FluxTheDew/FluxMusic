@@ -49,7 +49,7 @@ impl Render for Bar {
                 ui.update(cx, f)
             }
         };
-        let b = |id: &'static str, ic: &'static str, label: &'static str, c: u32| icon_btn(id, ic, label, 2.2, 1.15, c);
+        let b = |id: &'static str, ic: &'static str, label: &'static str, c: u32| icon_pop(id, ic, label, 2.2, c);
         let dur = if s.dur > 0 { s.dur } else { song.secs * 1000 };
         let frac = if dur > 0 { (s.pos as f32 / dur as f32).min(1.) } else { 0. };
         let pos = dragged("pb-seek").map_or(s.pos, |v| (v * dur as f32) as i64);
@@ -76,7 +76,7 @@ impl Render for Bar {
             .child(b("pb-shuf", "shuffle", "sıradakileri karıştır", TEXT2).on_click(on_ui(|u, cx| u.shuffle_next(cx))))
             .child(b("pb-prev", "prev", "önceki (Ctrl+←)", TEXT).on_click(|_, _, _| post(|p| p.prev())))
             .child(
-                icon_btn("pb-play", if playing { "pause" } else { "play" }, "çal / duraklat (boşluk)", 2.3, 1.15, 0)
+                icon_pop("pb-play", if playing { "pause" } else { "play" }, "çal / duraklat (boşluk)", 2.3, 0)
                     .mx(rems(0.3))
                     .bg(rgb(0xffffff))
                     .hover(|s| s.bg(rgb(TEXT2)))
@@ -93,8 +93,8 @@ impl Render for Bar {
             .gap(rems(0.25))
             .child(ctl)
             .child(div().flex().items_center().child(time(pos)).child(div().flex_1().min_w_0().h(rems(1.)).occlude().child(seek.size_full())).child(time(dur)));
-        let info = div()
-            .flex_1()
+        let now = div()
+            .relative()
             .min_w_0()
             .flex()
             .items_center()
@@ -105,7 +105,16 @@ impl Render for Bar {
                     .min_w_0()
                     .child(tappable("pb-title", song.title.clone()).truncate().fs(0.88, 1.35).hover(|s| s.underline()).child(song.title.clone()).on_click(on_ui(|u, cx| u.open_player(cx))))
                     .child(tappable("pb-artist", song.artist.clone()).truncate().fs(0.74, 1.35).fg(TEXT3).hover(|s| s.underline().text_color(rgb(TEXT))).child(if song.artist.is_empty() { "—".into() } else { song.artist.clone() }).on_click(on_ui(|u, cx| u.open_current_artist(cx)))),
-            )
+            );
+        // Şarkı değişince kapak ve adı soldan belirir.
+        let now = play(now, SharedString::from(format!("now-{}", song.id)), "tab", OUT, |d, t| d.opacity(t).left(px(-12. * (1. - t))));
+        let info = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(rems(0.8))
+            .child(now)
             .child(b("pb-like", if liked { "heartOn" } else { "heart" }, "beğen", if liked { RED } else { TEXT2 }).on_click(on_ui(|u, cx| u.like_current(cx))));
         let tab = |id, ic, label, d| b(id, ic, label, if open == Some(d) { RED } else { TEXT2 });
         let right = div()
@@ -140,6 +149,11 @@ impl Render for Bar {
             .child(div().flex_1().min_w_0().flex().justify_end().child(right))
             .into_any_element()
     }
+}
+
+/// Simgesi değişince büyüyerek gelen düğme.
+fn icon_pop(id: &'static str, name: &'static str, label: &'static str, side: f32, color: u32) -> gpui::Stateful<gpui::Div> {
+    square_btn(id, label, side).child(anim::pop(icon(name, 1.15, color), name))
 }
 
 /// Sesi kapat; yeniden açınca kısılmadan önceki sese döner.

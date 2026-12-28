@@ -145,13 +145,12 @@ impl Ui {
             );
         }
         let q = self.find.last.0.clone();
-        if let Some(t) = self.find.busy {
-            out = out.child(anim::spinner(t));
-        } else if is_yt {
-            out = out.children(self.yt_results(&q, cx));
-        } else {
-            out = out.children(self.sc_results(&q, window, cx));
-        }
+        let body = div().map(|d| match self.find.busy {
+            Some(t) => d.child(anim::spinner(t)),
+            None if is_yt => d.children(self.yt_results(&q, cx)),
+            None => d.children(self.sc_results(&q, window, cx)),
+        });
+        out = out.child(anim::arrive(body, "found", self.find.busy.is_some()));
         self.page("search").px(rems(2.)).pt(rems(1.4)).pb(rems(3.)).child(out).into_any_element()
     }
 

@@ -77,7 +77,7 @@ impl Ui {
             .h(rems(20.))
             .overflow_hidden()
             .bg(gpui::linear_gradient(135., gpui::linear_color_stop(rgb(0x3a3a3a), 0.), gpui::linear_color_stop(rgb(0x121212), 1.)))
-            .children(covers::wide(&a.banner, 1240, 260, cx).map(|i| i.absolute().inset_0()))
+            .children(covers::wide(&a.banner, 1240, 260, cx).map(|i| div().absolute().inset_0().child(i)))
             .child(
                 div()
                     .absolute()

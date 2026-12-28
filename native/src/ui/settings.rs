@@ -116,7 +116,8 @@ impl Ui {
     /// Yan yana seçenekler; seçili olan beyaz.
     fn seg(&self, key: &'static str, all: &[(&'static str, &'static str)], cx: &mut Context<Self>) -> gpui::Div {
         let now = pref(key);
-        div().flex().border_1().border_color(rgb(LINE2)).children(all.iter().enumerate().map(|(i, &(v, label))| {
+        let k = all.iter().position(|o| o.0 == now).unwrap_or(0);
+        div().relative().flex().border_1().border_color(rgb(LINE2)).child(anim::thumb(SharedString::from(format!("seg-{key}")), k, all.len())).children(all.iter().enumerate().map(|(i, &(v, label))| {
             let on = now == v;
             tappable(SharedString::from(format!("seg-{key}-{v}")), label)
                 .flex_1()
@@ -126,7 +127,6 @@ impl Ui {
                 .py(rems(0.6))
                 .fs(0.78, 1.)
                 .when(i > 0, |d| d.border_l_1().border_color(rgb(LINE2)))
-                .when(on, |d| d.bg(rgb(0xffffff)))
                 .when(!on, |d| d.hover(|s| s.bg(rgba(HOVER))))
                 .fg(if on { 0 } else { TEXT3 })
                 .child(label)
@@ -174,9 +174,10 @@ impl Ui {
                 .gap(rems(0.7))
                 .h(rems(2.3))
                 .px(rems(0.7))
+                .relative()
                 .border_l_2()
-                .border_color(rgba(if on { 0xff2a3dff } else { 0 }))
-                .when(on, |d| d.bg(rgba(ACCENT_SOFT)))
+                .border_color(rgba(0))
+                .child(anim::mark((k, 1usize), on))
                 .hover(|s| s.bg(rgba(HOVER)))
                 .fs(0.82, 1.)
                 .fg(if on { TEXT } else { TEXT2 })
@@ -203,7 +204,7 @@ impl Ui {
             .children(rows)
             .child(div().flex_1())
             .child(div().flex().flex_col().items_center().gap(rems(0.6)).child(boy).child(div().fs(0.7, 1.).fg(TEXT3).child(format!("sürüm {}", update::VERSION))));
-        let body = play(div().w_full().max_w(rems(46.)).child(body), ("set", self.set.seq), "tab", OUT, |d, t| d.opacity(t));
+        let body = play(div().relative().w_full().max_w(rems(46.)).child(body), ("set", self.set.seq), "tab", OUT, |d, t| d.opacity(t).left(px(40. * (1. - t))));
         let page = self.page("settings").w_auto().flex_1().min_w_0().px(rems(2.)).pt(rems(1.4)).pb(rems(3.)).child(body);
         div().size_full().flex().child(nav).child(page).into_any_element()
     }
@@ -447,7 +448,7 @@ impl Ui {
                             }))),
                     )
                     .child(div().mt(rems(0.3)).when(!on, |d| d.opacity(0.35)).child(slider.w_full().h(rems(1.4))))
-                    .child(div().flex().mt(rems(0.3)).child(btn(SharedString::from(format!("an-demo-{k}")), "DENE ▶", Btn::Ghost).on_click(cx.listener(move |u, _, _, cx| u.demo(k, cx)))))
+                    .child(div().flex().mt(rems(0.3)).child(btn(SharedString::from(format!("an-demo-{k}")), "DENE ▶", Btn::Ghost).on_click(cx.listener(move |u, _, w, cx| u.demo(k, w, cx)))))
             })
             .collect();
         panel()
@@ -461,10 +462,15 @@ impl Ui {
             .into_any_element()
     }
 
-    fn demo(&mut self, key: &str, cx: &mut Context<Self>) {
+    fn demo(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         match key {
             "modal" => self.confirm("Bu bir örnek pencere.", act(|_, _, _| {}), cx),
             "toast" => self.say("örnek bildirim", cx),
+            "menu" => self.account_menu(window, cx),
+            "over" => {
+                self.close_all(cx);
+                self.later(anim::ms("over") + 150, |u, cx| u.open_settings(None, cx), cx);
+            }
             _ => self.set_page("anim", cx),
         }
     }
