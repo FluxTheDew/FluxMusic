@@ -29,7 +29,6 @@ pub struct Section {
     pub title: String,
     pub strap: String,
     pub avatar: String,
-    pub wide: bool,
     pub rows: bool,
     pub items: Vec<Item>,
     pub at: At,
@@ -144,14 +143,14 @@ impl Ui {
     }
 
     /// ▶ katmanlı kapak kutusu.
-    fn card_art(&self, id: &SharedString, thumb: &str, wide: bool, ytm: bool, on: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let pic = if wide { covers::wide(thumb, 640, 360, cx) } else { covers::picture(thumb, 13.5, cx) };
+    fn card_art(&self, id: &SharedString, thumb: &str, ytm: bool, on: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let pic = covers::picture(thumb, 13.5, cx);
         let veil = div().flex().items_center().justify_center().fs(2., 1.).fg(0xffffff);
         let veil = if ytm { veil.bg(rgba(0x00000040)).child(icon("play", 3.4, 0xffffff)) } else { veil.bg(rgba(0x00000066)).child("▶") };
         div()
             .relative()
             .w_full()
-            .map(|d| if wide { d.aspect_ratio(16. / 9.) } else { d.aspect_square() })
+            .aspect_square()
             .bg(rgb(PANEL))
             .border_1()
             .border_color(rgb(if on { RED } else { LINE }))
@@ -163,7 +162,7 @@ impl Ui {
     }
 
     /// Raf ve ızgaralardaki kart.
-    pub fn card(&self, id: String, it: &Item, ctx: Ctx, wide: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub fn card(&self, id: String, it: &Item, ctx: Ctx, cx: &mut Context<Self>) -> AnyElement {
         let id = SharedString::from(id);
         let (title, sub, thumb) = face(it);
         let (cur, off) = match it {
@@ -171,7 +170,7 @@ impl Ui {
             _ => (false, false),
         };
         let ytm = self.ytm(&ctx.at);
-        let art = self.card_art(&id, &thumb, wide, ytm, cur, cx);
+        let art = self.card_art(&id, &thumb, ytm, cur, cx);
         let (open, menu) = (it.clone(), it.clone());
         let (c, c2) = (ctx.clone(), ctx);
         let base = tappable(id.clone(), title.clone())
@@ -281,13 +280,13 @@ impl Ui {
             }
             div().id(SharedString::from(sec.key.clone())).flex().gap(rems(0.8)).px(rems(pad)).overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&scroll).children(columns).into_any_element()
         } else {
-            let (w, gap) = (if sec.wide { 20. } else { 13.5 }, 1.1);
+            let (w, gap) = (13.5, 1.1);
             // Kayan rafta yalnız görünen kartlar (ve iki yandan birer ikişer) çizilir.
             let shown = width + 2. * pad;
             let view = f32::from(scroll.bounds().size.width);
             let left = if view > 0. { -f32::from(scroll.offset().x) / view * shown } else { 0. };
             let near = |i: usize| all || ((i + 2) as f32 * (w + gap) > left && (i as f32 - 1.) * (w + gap) < left + shown);
-            let cards = sec.items.iter().enumerate().map(|(i, it)| if near(i) { self.card(format!("{}-{i}", sec.key), it, ctx_of(it), sec.wide, cx) } else { gpui::Empty.into_any_element() }).collect::<Vec<_>>();
+            let cards = sec.items.iter().enumerate().map(|(i, it)| if near(i) { self.card(format!("{}-{i}", sec.key), it, ctx_of(it), cx) } else { gpui::Empty.into_any_element() }).collect::<Vec<_>>();
             if all {
                 div().px(rems(pad)).grid().grid_cols(cols(width, w, gap)).gap(rems(gap)).children(cards).into_any_element()
             } else {

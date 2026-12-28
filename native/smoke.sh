@@ -10,7 +10,7 @@ shots=$(dirname "$0")/target/dist
 mkdir -p "$shots"
 # Sırada bir şarkı olsun ki çubuk, çalma sayfası ve sözler de çizilsin.
 cat > "$tmp/library.json" <<'JSON'
-{"songs": [{"id": "yt:JQhVutggvvE", "title": "Her Şeyi Yak", "artist": "Duman", "dur": 270, "thumb": "https://i.ytimg.com/vi/JQhVutggvvE/hqdefault.jpg"}]}
+{"songs": [{"id": "yt:JQhVutggvvE", "title": "Her Şeyi Yak", "artist": "Duman", "dur": 270, "thumb": "https://yt3.googleusercontent.com/iOwqcsDxgZs8G44fi4MQeEZVY4xcLH3ua7aWxXAgpZTKFGrCiWl44xUN0YsjGdpYLat3QN7Ww3VtC_Q=w120-h120-l90-rj"}]}
 JSON
 echo '{"ids": ["yt:JQhVutggvvE"], "index": 0, "pos": 36000, "volume": 100}' > "$tmp/queue.json"
 FLUX_GL=1 FLUX_MPV_ARGS=--ao=null "$(dirname "$0")/target/release/flux-music" --data "$tmp" 2> "$tmp/log" & app=$!
@@ -24,9 +24,15 @@ xdotool mousemove 330 800 click 1; sleep 3
 import -window root "$shots/ekran-2.png"
 xdotool mousemove 1108 800 click 1; sleep 8
 import -window root "$shots/ekran-3.png"
+# Şarkı → video, sonra çal: görüntü ilerlemeli.
+xdotool mousemove 674 96 click 1; sleep 12
+import -window root "$shots/ekran-4.png"
+xdotool mousemove 682 791 click 1; sleep 6
+import -window root "$shots/ekran-5.png"
 kill -0 $app || { cat "$tmp/log"; echo "HATA: tıklayınca kapandı"; exit 1; }
 colors=$(identify -format %k "$shots/ekran-3.png")
 kill $app
+cat "$tmp/log"
 if grep -q panicked "$tmp/log"; then echo "HATA: panik"; exit 1; fi
 [ "$colors" -gt 50 ] || { echo "HATA: ekran boş ($colors renk)"; exit 1; }
 echo "deneme tamam ($colors renk)"

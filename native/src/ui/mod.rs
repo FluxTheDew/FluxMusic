@@ -4,6 +4,7 @@ mod account;
 mod anim;
 mod bar;
 mod covers;
+mod film;
 mod frame;
 mod gesture;
 mod home;
@@ -239,6 +240,7 @@ fn last_bounds(cx: &App) -> WindowBounds {
 /// Kök: içerik önbellekli çizilir; saniyede birkaç kez ilerleyen çubuk onu yeniden çizdirmez.
 struct Shell {
     ui: Entity<Ui>,
+    film: Entity<film::Film>,
     bar: Entity<bar::Bar>,
 }
 
@@ -246,6 +248,7 @@ impl Shell {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let ui = cx.new(|cx| Ui::new(window, cx));
         let bar = cx.new(|cx| bar::Bar::new(ui.clone(), cx));
+        let film = cx.new(|cx| film::Film::new(ui.clone(), cx));
         ui.read(cx).focus.clone().focus(window, cx);
         cx.observe_window_bounds(window, |_, window, _| {
             let (b, max) = match window.window_bounds() {
@@ -255,7 +258,7 @@ impl Shell {
             PREFS.set("window", &format!("{} {} {max}", f32::from(b.size.width).round(), f32::from(b.size.height).round()));
         })
         .detach();
-        Shell { ui, bar }
+        Shell { ui, film, bar }
     }
 }
 
@@ -275,6 +278,7 @@ impl Render for Shell {
             .fs(0.88, 1.3)
             .track_focus(&focus)
             .on_key_down(move |e, window, cx| ui.update(cx, |u, cx| u.key(e, window, cx)))
+            .child(self.film.clone())
             .child(gpui::AnyView::from(self.ui.clone()).cached(StyleRefinement::default().w_full().flex_1().min_h_0()))
             .child(self.bar.clone())
             .children(over)
@@ -399,6 +403,7 @@ impl Ui {
         let jobs: Vec<_> = downloads::jobs().into_iter().map(|j| (j.id, j.status)).collect();
         let (a, b) = (&self.snap, &snap);
         let same = a.current() == b.current()
+            && a.video == b.video
             && (a.want, a.playing, a.state, a.index, a.repeat) == (b.want, b.playing, b.state, b.index, b.repeat)
             && std::sync::Arc::ptr_eq(&a.ids, &b.ids)
             && std::sync::Arc::ptr_eq(&a.suggest, &b.suggest);
@@ -440,6 +445,7 @@ impl Ui {
         }
         self.watch_track(cx);
         dirty |= self.watch_lyrics(cx);
+        self.watch_video(cx);
         if dirty {
             cx.notify();
         }
@@ -599,7 +605,7 @@ impl Ui {
         if mode == Mode::Yt && self.tab == Tab::Feed {
             self.go(Tab::Home, cx);
         }
-        self.find.reset(mode);
+        self.find.reset();
         self.hint_search(window, cx);
         if self.tab == Tab::Search && !self.query(cx).is_empty() {
             self.do_search(true, None, cx);

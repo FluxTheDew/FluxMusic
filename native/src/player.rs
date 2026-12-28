@@ -48,7 +48,11 @@ pub struct Snapshot {
     pub ids: Arc<Vec<String>>,
     pub index: usize,
     pub pos: i64,
+    /// `pos` ne zaman öğrenildi.
+    pub at: Option<Instant>,
     pub dur: i64,
+    /// Şarkı yerine çalınan videosu (YouTube kimliği).
+    pub video: Option<String>,
     pub repeat: Repeat,
     pub volume: i64,
     pub suggest: Arc<crate::suggest::View>,
@@ -58,6 +62,13 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn current(&self) -> Option<&String> {
         self.ids.get(self.index)
+    }
+
+    /// Şu anki konum (ms): mpv'nin iki bildirimi arasını da sayar.
+    pub fn clock(&self) -> i64 {
+        // Bildirim kesildiyse ses de bekliyordur.
+        let gone = self.at.filter(|_| self.playing).map_or(0, |t| t.elapsed().as_millis().min(500) as i64);
+        self.pos + gone
     }
 }
 
@@ -95,7 +106,10 @@ pub struct Player {
     preload_after: i64,
     paused: bool,
     pos: i64,
+    pos_at: Option<Instant>,
     dur: i64,
+    /// Çalan şarkının yerine bu video çalıyor; şarkı değişince düşer.
+    video: Option<String>,
     error: Option<String>,
     pub suggest: Suggest,
     mpv: Option<os::Pipe>,
@@ -164,7 +178,9 @@ impl Player {
             preload_after: 0,
             paused: true,
             pos: 0,
+            pos_at: None,
             dur: 0,
+            video: None,
             error: None,
             suggest: Suggest::default(),
             mpv: None,
@@ -265,7 +281,7 @@ impl Player {
             return;
         }
         let Some(id) = self.current() else { return };
-        if song(id).is_some_and(|s| s.secs == 0) {
+        if self.video.is_none() && song(id).is_some_and(|s| s.secs == 0) {
             store::edit(|l| l.songs.get_mut(id).map(|s| s.secs = self.dur / 1000));
         }
     }
@@ -280,7 +296,9 @@ impl Player {
             ids: if *old.ids == self.items { old.ids } else { Arc::new(self.items.clone()) },
             index: self.index,
             pos: self.pos.max(0),
+            at: self.pos_at,
             dur: self.dur,
+            video: self.video.clone(),
             repeat: self.repeat,
             volume: self.volume,
             suggest: self.suggest.view.clone(),
@@ -304,7 +322,10 @@ impl Player {
         match v["event"].as_str() {
             Some("property-change") => match v["name"].as_str() {
                 Some("pause") => self.paused = v["data"] == true,
-                Some("time-pos") => self.pos = ms(v).unwrap_or(self.pos),
+                Some("time-pos") => {
+                    self.pos = ms(v).unwrap_or(self.pos);
+                    self.pos_at = Some(Instant::now());
+                }
                 Some("duration") => self.dur = ms(v).unwrap_or(self.dur),
                 _ => {}
             },
@@ -349,14 +370,27 @@ impl Player {
     }
 
     fn load(&mut self, i: usize, start: i64) {
+        self.load_as(i, start, None);
+    }
+
+    /// Çalan şarkıyı videosuyla (ya da yine şarkı olarak) `at` ms'den sürdür.
+    pub fn set_video(&mut self, video: Option<String>, at: i64) {
+        self.load_as(self.index, at, video);
+    }
+
+    fn load_as(&mut self, i: usize, start: i64, video: Option<String>) {
         let Some(id) = self.items.get(i).cloned() else { return };
         self.enter(i);
+        self.video.clone_from(&video);
         self.pos = start;
         self.seek_on_load = start;
         self.dur = song(&id).map_or(0, |s| s.secs * 1000);
         let tok = self.token;
         std::thread::spawn(move || {
-            let url = resolve(&id);
+            let url = match video {
+                Some(v) => yt::audio(&v).map(|a| a.url),
+                None => resolve(&id),
+            };
             post(move |p| {
                 if tok != p.token {
                     return;
@@ -378,6 +412,7 @@ impl Player {
         self.next_adds = 0;
         self.state = State::Loading;
         self.preloaded = None;
+        self.video = None;
         self.token += 1;
         self.error = None;
         self.save();
@@ -472,8 +507,8 @@ impl Player {
         // Geçici ağ hatası ya da süresi dolmuş adres: atlamadan önce taze adresle iki kez dene.
         let tries = self.retried.entry(id.clone()).or_default();
         *tries += 1;
-        if s.remote() && *tries <= 2 && !s.offline() && store::online() {
-            if let Some(v) = s.video_id() {
+        if s.remote() && *tries <= 2 && (self.video.is_some() || !s.offline()) && store::online() {
+            if let Some(v) = self.video.as_deref().or(s.video_id()) {
                 yt::forget(v);
             }
             self.state = State::Loading;
@@ -483,13 +518,17 @@ impl Player {
                 std::thread::sleep(wait);
                 post(move |p| {
                     if tok == p.token {
-                        p.load(p.index, p.pos);
+                        p.load_as(p.index, p.pos, p.video.clone());
                     }
                 });
             });
             return;
         }
         self.retried.remove(&id);
+        // Video çalınamadıysa şarkının kendisi sürsün.
+        if self.video.is_some() {
+            return self.load(self.index, self.pos);
+        }
         self.errors += 1;
         if self.errors < self.items.len() && self.has_next() && pref_on("skipOffline") {
             self.load(self.index + 1, 0);
@@ -508,8 +547,8 @@ impl Player {
         }
         self.want = true;
         match self.state {
-            State::Idle => self.load(self.index, self.pos),
-            State::Ended => self.load(self.index, 0),
+            State::Idle => self.load_as(self.index, self.pos, self.video.clone()),
+            State::Ended => self.load_as(self.index, 0, self.video.clone()),
             _ => self.send(json!(["set_property", "pause", false])),
         }
     }
@@ -648,6 +687,7 @@ impl Player {
         self.token += 1;
         self.send(json!(["stop"]));
         self.preloaded = None;
+        self.video = None;
         self.items.clear();
         (self.index, self.pos, self.dur) = (0, 0, 0);
         self.state = State::Idle;
@@ -846,6 +886,19 @@ mod tests {
         p.remove(0);
         p.remove(0);
         assert_eq!((p.items.len(), p.index, p.state), (0, 0, State::Idle));
+    }
+
+    #[test]
+    fn video_lasts_until_the_song_changes() {
+        let mut p = player(&["a", "b"]);
+        p.pos = 40;
+        p.set_video(Some("v".into()), 40);
+        assert_eq!((p.video.as_deref(), p.index, p.seek_on_load), (Some("v"), 0, 40));
+        p.state = State::Ended;
+        p.play();
+        assert_eq!(p.video.as_deref(), Some("v"), "yeniden oynatınca video kalmalı");
+        p.next();
+        assert_eq!((p.video.as_deref(), p.index), (None, 1));
     }
 
     #[test]

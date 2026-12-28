@@ -14,6 +14,10 @@ pub struct Now {
     /// Panel kapalıydı, çalma sayfası için açıldı.
     pub lent: bool,
     lyrics: Option<LyricsOf>,
+    /// Şarkıların videosu (kimlik, saniye); aranıyorsa ya da yoksa None.
+    videos: HashMap<String, Option<(String, i64)>>,
+    /// Videonun penceredeki yeri.
+    pub stage: Rc<Cell<Bounds<Pixels>>>,
     waiting: Option<Instant>,
     /// Sıradaki şarkılar; sıra ya da kitaplık değişince yenilenir.
     songs: Option<(u64, Arc<Vec<String>>, Rc<Vec<Song>>)>,
@@ -91,8 +95,32 @@ impl Ui {
     pub fn cover_page(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(s) = self.snap.current().and_then(|i| song(i)) else { return div().into_any_element() };
         // Üst çubuk ve çalar çubuğu düşünce kalan yükseklik.
-        let h = window.viewport_size().height / window.rem_size() - 3.4 - 5.2;
-        let side = (self.width(window) - 4.).min(h - 4.).clamp(10., 48.);
+        let h = window.viewport_size().height / window.rem_size() - 3.4 - 5.2 - 4.;
+        let w = self.width(window) - 4.;
+        let on = self.snap.video.is_some();
+        let has = on || matches!(self.now.videos.get(&s.id), Some(Some(_)));
+        let pick = |id: &'static str, label: &'static str, video: bool| {
+            let me = on == video;
+            tappable(id, label)
+                .w(rems(5.))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .fs(0.76, 1.)
+                .bold()
+                .fg(if me { 0 } else { TEXT3 })
+                .map(|d| if me { d.bg(rgb(0xffffff)) } else { d.hover(|s| s.bg(rgba(HOVER))) })
+                .child(label)
+                .on_click(cx.listener(move |u, _, _, cx| u.set_video(video, cx)))
+        };
+        // Yeri hep ayrılır: video sonradan bulununca kapak oynamasın.
+        let picks = div()
+            .h(rems(2.))
+            .flex_none()
+            .when(has, |d| d.child(div().flex().h_full().border_1().border_color(rgb(LINE2)).child(pick("as-song", "ŞARKI", false)).child(pick("as-video", "VİDEO", true))));
+        let side = w.min(h - 3.).clamp(10., 48.);
+        let wide = w.min((h - 3.) * 16. / 9.).clamp(10., 80.);
         let art = match covers::wide(&s.thumb, 720, 720, cx) {
             Some(p) => p.into_any_element(),
             None => div().size_full().flex().items_center().justify_center().fs(5., 1.).fg(LINE2).child("♪").into_any_element(),
@@ -100,11 +128,58 @@ impl Ui {
         div()
             .size_full()
             .flex()
+            .flex_col()
             .items_center()
             .justify_center()
+            .gap(rems(1.))
             .on_mouse_down(MouseButton::Right, cx.listener(|u, e: &MouseDownEvent, _, cx| u.current_menu(Some(e.position), cx)))
-            .child(div().size(rems(side)).flex_none().bg(rgb(PANEL)).border_1().border_color(rgb(LINE)).child(art))
+            .child(picks)
+            .child(if on {
+                // Görüntüyü film.rs buraya, alttan çizer.
+                let stage = self.now.stage.clone();
+                let place = canvas(
+                    move |b, window, _| {
+                        if stage.replace(b) != b {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                );
+                div().w(rems(wide)).h(rems(wide * 9. / 16.)).flex_none().child(place.size_full())
+            } else {
+                div().size(rems(side)).flex_none().bg(rgb(PANEL)).border_1().border_color(rgb(LINE)).child(art)
+            })
             .into_any_element()
+    }
+
+    /// Çalma sayfası açıkken şarkının videosunu bir kez ara.
+    pub fn watch_video(&mut self, cx: &mut Context<Self>) {
+        if !self.is(Over::Player) || !self.online {
+            return;
+        }
+        let Some(s) = self.snap.current().filter(|i| i.starts_with("yt:") && !self.now.videos.contains_key(*i)).and_then(|i| song(i)) else { return };
+        let id = s.id.clone();
+        self.now.videos.insert(id.clone(), None);
+        self.job(move || crate::yt::video_of(&s), move |u, v, _| drop(u.now.videos.insert(id, v)), cx);
+    }
+
+    /// Çalan şarkının videosuna ya da şarkıya geç; kaldığı yerden sürer.
+    pub fn set_video(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(s) = self.snap.current().and_then(|i| song(i)) else { return };
+        if on == self.snap.video.is_some() || on && self.offline(cx) {
+            return;
+        }
+        let (video, secs) = match self.now.videos.get(&s.id) {
+            Some(Some((v, secs))) if on => (Some(v.clone()), *secs),
+            _ if on => return,
+            _ => (None, s.secs),
+        };
+        // İkisinin süresi farklı olabilir: sonunu aşıyorsa baştan.
+        let pos = self.snap.clock();
+        let at = if secs > 0 && pos > secs * 1000 - 3000 { 0 } else { pos };
+        self.snap.video.clone_from(&video);
+        post(move |p| p.set_video(video, at));
+        cx.notify();
     }
 
     // --- şarkı sözleri --------------------------------------------------------------------------------------------
@@ -150,7 +225,8 @@ impl Ui {
         let scroll = self.scroll("lyrics");
         let Some(l) = &mut self.now.lyrics else { return false };
         let Got::Lines(x) = &l.got else { return false };
-        let line = line_at(&x.lines, pos);
+        // Videonun zamanı şarkınınkini tutmaz.
+        let line = line_at(&x.lines, pos).filter(|_| self.snap.video.is_none());
         if line == l.line {
             return false;
         }
@@ -173,7 +249,7 @@ impl Ui {
             Got::Error => return empty_box("sözler alınamadı").into_any_element(),
             Got::Lines(x) => (x.clone(), l.line),
         };
-        let timed = x.lines.iter().any(|l| l.0.is_some());
+        let timed = self.snap.video.is_none() && x.lines.iter().any(|l| l.0.is_some());
         let rows = x.lines.iter().enumerate().map(|(k, (at, t))| {
             let d = div().id(("lyric", k)).flex_none().px(rems(1.)).py(rems(0.4)).min_h(rems(1.6)).fs(1.05, 1.45).fg(match now {
                 Some(n) if n == k => TEXT,
@@ -182,13 +258,13 @@ impl Ui {
             });
             let d = d.when(now == Some(k), |d| d.bold()).child(t.clone());
             match *at {
-                Some(at) => d.cursor_pointer().hover(|s| s.text_color(rgb(TEXT))).on_click(cx.listener(move |u, _, _, _| {
+                Some(at) if timed => d.cursor_pointer().hover(|s| s.text_color(rgb(TEXT))).on_click(cx.listener(move |u, _, _, _| {
                     if let Some(l) = &mut u.now.lyrics {
                         l.held = None;
                     }
                     post(move |p| p.seek(at));
                 })),
-                None => d,
+                _ => d,
             }
         });
         let rows: Vec<_> = rows.collect();

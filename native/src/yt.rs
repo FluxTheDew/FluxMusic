@@ -62,8 +62,6 @@ pub struct Shelf {
     pub strap: String,
     /// Başlığın yanındaki resim (sanatçı, hesap).
     pub avatar: String,
-    /// Video rafı: 16:9 kapaklar.
-    pub wide: bool,
     /// Kart yerine dörtlü satır sütunları (hızlı seçim).
     pub rows: bool,
     pub items: Vec<Item>,
@@ -363,6 +361,11 @@ fn cols(r: &Value) -> Vec<String> {
     c.map(|c| text(&c["musicResponsiveListItemFlexColumnRenderer"]["text"])).collect()
 }
 
+/// Klip ya da kullanıcı videosu: raflarda, aramada ve önerilerde gösterilmez. Kullanıcının kendi listesindekiler kalır.
+fn is_video(r: &Value) -> bool {
+    first(r, "musicVideoType").and_then(str_of).is_some_and(|t| ["OMV", "UGC", "OFFICIAL_SOURCE_MUSIC"].iter().any(|k| t.ends_with(k)))
+}
+
 /// Liste satırı → şarkı (çalınamayanlar atlanır).
 fn row_song(r: &Value) -> Option<Song> {
     if r["musicItemRendererDisplayPolicy"].as_str().is_some_and(|p| p.contains("GREY_OUT")) {
@@ -429,16 +432,16 @@ fn shelves(r: &Value) -> Vec<Shelf> {
             .as_array()
             .into_iter()
             .flatten()
+            .filter(|c| !is_video(c))
             .filter_map(|c| {
                 row_song(&c["musicResponsiveListItemRenderer"]).map(Item::Song).or_else(|| card(&c["musicTwoRowItemRenderer"]))
             })
             .collect();
         let title = text(&head["title"]);
         if !title.is_empty() && !items.is_empty() {
-            let wide = all(sh, "aspectRatio").iter().any(|a| a.as_str().is_some_and(|a| a.contains("16_9")));
             let rows = sh["contents"].as_array().into_iter().flatten().filter(|c| !c["musicResponsiveListItemRenderer"].is_null()).count();
             let rows = rows * 2 > items.len();
-            out.push(Shelf { title, strap: text(&head["strapline"]), avatar: thumb(&head["thumbnail"]), wide, rows, items });
+            out.push(Shelf { title, strap: text(&head["strapline"]), avatar: thumb(&head["thumbnail"]), rows, items });
         }
     }
     out
@@ -498,14 +501,13 @@ pub fn search_songs(q: &str) -> Res<Vec<Song>> {
     Ok(search(q, "EgWKAQIIAWoKEAkQBRAKEAMQBA==")?.shelves.into_iter().flat_map(|s| s.items).filter_map(songs).collect())
 }
 
-/// Süzgeçli arama. `kind`: songs, videos, albums, artists, playlists; boşsa her şey.
+/// Süzgeçli arama. `kind`: songs, albums, artists, playlists; boşsa her şey.
 /// Süzgeç parametreleri YouTube'un kendi düğmelerinden gelir ve aramadan aramaya değişmez.
 pub fn search_kind(q: &str, kind: &str) -> Res<Page> {
     static CHIPS: Mutex<Vec<Chip>> = Mutex::new(vec![]);
     let find = || {
         let words: &[&str] = match kind {
             "songs" => &["şarkılar"],
-            "videos" => &["videolar"],
             "albums" => &["albümler"],
             "artists" => &["sanatçılar"],
             _ => &["öne çıkan", "topluluğ", "oynatma listeleri", "çalma listeleri"],
@@ -529,7 +531,7 @@ fn parse_search(r: &Value) -> Page {
         Item::Song(s) => s.id.clone(),
         Item::List(c) | Item::Artist(c) => c.id.clone(),
     };
-    let top = first(r, "musicCardShelfRenderer").and_then(|c| {
+    let top = first(r, "musicCardShelfRenderer").filter(|c| !is_video(&c["title"])).and_then(|c| {
         let sub = text(&c["subtitle"]);
         let (title, thumb) = (text(&c["title"]), thumb(&c["thumbnail"]));
         let nav = if c["onTap"].is_null() { &c["title"] } else { &c["onTap"] };
@@ -545,7 +547,7 @@ fn parse_search(r: &Value) -> Page {
             let b = b.into_iter().find(|b| b["icon"]["iconType"].as_str().is_some_and(|t| kinds.iter().any(|k| t.contains(k))))?;
             at(b, "watchPlaylistEndpoint", "playlistId").or_else(|| at(b, "watchEndpoint", "playlistId")).map(str::to_owned)
         };
-        let mut songs: Vec<Song> = all(&c["contents"], "musicResponsiveListItemRenderer").into_iter().filter_map(row_song).collect();
+        let mut songs: Vec<Song> = all(&c["contents"], "musicResponsiveListItemRenderer").into_iter().filter(|r| !is_video(r)).filter_map(row_song).collect();
         // Sanatçı kartının altındaki şarkılarda sanatçı yazmıyor: kartın kendisi.
         for s in songs.iter_mut().filter(|s| s.artist.is_empty()) {
             s.artist.clone_from(&title);
@@ -554,7 +556,7 @@ fn parse_search(r: &Value) -> Page {
     });
     let mut seen: HashSet<String> = top.iter().flat_map(|t| std::iter::once(id(&t.item)).chain(t.songs.iter().map(|s| s.id.clone()))).collect();
     let list = first(r, "sectionListRenderer").unwrap_or(&Value::Null);
-    let mut items: Vec<Item> = all(&list["contents"], "musicResponsiveListItemRenderer").into_iter().filter_map(row).collect();
+    let mut items: Vec<Item> = all(&list["contents"], "musicResponsiveListItemRenderer").into_iter().filter(|r| !is_video(r)).filter_map(row).collect();
     items.retain(|i| seen.insert(id(i)));
     Page { chips: chips(r, "searchEndpoint"), shelves: vec![Shelf { items, ..Default::default() }], top, ..Default::default() }
 }
@@ -653,9 +655,11 @@ pub fn artist(id: &str) -> Res<Page> {
 fn panel(mut body: Value) -> Res<(String, Vec<Song>, Vec<Chip>)> {
     body["isAudioOnly"] = true.into();
     body["enablePersistentPlaylistPanel"] = true.into();
+    let seed = body["videoId"].clone();
     let r = post("next", body, "")?;
     let mut songs: Vec<Song> = all(&r, "playlistPanelVideoRenderer")
         .into_iter()
+        .filter(|v| v["videoId"] == seed || !is_video(v))
         .filter_map(|v| {
             let vid = str_of(&v["videoId"])?;
             let by = Some(text(&v["shortBylineText"])).filter(|t| !t.is_empty()).unwrap_or_else(|| text(&v["longBylineText"]));
@@ -685,6 +689,35 @@ pub fn radio(video: &str, chip: Option<&Chip>) -> Res<(Vec<Song>, Vec<Chip>)> {
     panel(body).map(|(_, s, c)| (s, c))
 }
 
+// --- şarkının videosu -----------------------------------------------------------------------------------------
+
+/// Şarkının resmî videosu: (kimlik, saniye). Şarkı zaten videoysa kendisi.
+pub fn video_of(s: &Song) -> Option<(String, i64)> {
+    if s.thumb.contains("i.ytimg.com") {
+        return Some((s.video_id()?.into(), s.secs));
+    }
+    let body = json!({"query": format!("{} {}", s.artist, s.title), "params": "EgWKAQIQAWoKEAkQBRAKEAMQBA=="});
+    let r = guest("search", body, "WEB_REMIX", &site().0, UA)?;
+    let official = |r: &&Value| is_video(r) && first(r, "musicVideoType").is_some_and(|t| t != "MUSIC_VIDEO_TYPE_UGC");
+    let rows = all(&r, "musicResponsiveListItemRenderer").into_iter().filter(official).filter_map(row_song);
+    rows.take(10).find(|v| same_song(s, v)).and_then(|v| Some((v.video_id()?.into(), v.secs)))
+}
+
+/// Aynı şarkı mı: başlık ("official video" gibi ekler dışında) aynı, sanatçı ortak. Canlı, remix… ayrı sayılır.
+fn same_song(s: &Song, v: &Song) -> bool {
+    static EXTRA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\[(](official|feat|ft|video|clip|klip|prod|hd|4k|visuali[sz]er)\b[^\])]*[\])]").unwrap());
+    let words = crate::sc::words;
+    let by = &words(&s.artist) | &words(&v.artist);
+    let bare = |t: &str| {
+        let all = words(&EXTRA.replace_all(t, ""));
+        let own = &all - &by;
+        if own.is_empty() { all } else { own }
+    };
+    let (a, b) = (bare(&s.title), bare(&v.title));
+    let title = if a.is_empty() { s.title.trim().eq_ignore_ascii_case(v.title.trim()) } else { a == b };
+    title && !words(&s.artist).is_disjoint(&words(&v.artist))
+}
+
 // --- şarkı sözleri --------------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -706,12 +739,18 @@ pub fn lyrics(video: &str) -> Res<Option<Lyrics>> {
 }
 
 fn timed_lyrics(id: &str) -> Option<Value> {
-    const VERSION: &str = "7.21.50";
-    let body = json!({"browseId": id, "context": {"client": {"clientName": "ANDROID_MUSIC", "clientVersion": VERSION, "hl": "tr", "gl": "TR"}}});
+    let ua = "com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 14) gzip";
+    guest("browse", json!({"browseId": id}), "ANDROID_MUSIC", "7.21.50", ua)
+}
+
+/// Hesapsız istek: kullanıcının arama geçmişine karışmaz.
+fn guest(endpoint: &str, mut body: Value, client: &str, version: &str, ua: &str) -> Option<Value> {
+    body["context"] = json!({"client": {"clientName": client, "clientVersion": version, "hl": "tr", "gl": "TR"}});
     let mut r = HTTP
-        .post(format!("{ORIGIN}/youtubei/v1/browse?prettyPrint=false"))
+        .post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false"))
         .header("Content-Type", "application/json")
-        .header("User-Agent", format!("com.google.android.apps.youtube.music/{VERSION} (Linux; U; Android 14) gzip"))
+        .header("User-Agent", ua)
+        .header("Origin", ORIGIN)
         .send(body.to_string())
         .ok()
         .filter(|r| r.status() == 200)?;
@@ -852,6 +891,15 @@ pub struct Stream {
     pub url: String,
     pub ext: &'static str,
     pub len: u64,
+    /// Görüntünün eni ve boyu.
+    pub size: (u32, u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Want {
+    Best,
+    Low,
+    Video,
 }
 
 pub struct Client {
@@ -885,8 +933,16 @@ pub fn forget(video: &str) {
 
 /// En iyi (ya da "low" ayarında en küçük) ses akışı.
 pub fn audio(video: &str) -> Res<Stream> {
-    let low = store::pref("quality") == "low";
-    let key = format!("{video}:{low}");
+    stream(video, if store::pref("quality") == "low" { Want::Low } else { Want::Best })
+}
+
+/// 720p'ye kadar en iyi sessiz görüntü akışı.
+pub fn video(video: &str) -> Res<Stream> {
+    stream(video, Want::Video)
+}
+
+fn stream(video: &str, want: Want) -> Res<Stream> {
+    let key = format!("{video}:{want:?}");
     if let Some((s, at)) = lock(&STREAMS).get(&key) {
         // Adresler ~6 saat geçerli; 4 saat sonra yeniden çöz.
         if now_ms() - at < 4 * 3_600_000 {
@@ -900,7 +956,7 @@ pub fn audio(video: &str) -> Res<Stream> {
         for n in 0..tries {
             std::thread::sleep(Duration::from_millis(700 * n));
             let (_, visitor) = site();
-            match resolve(video, c, low, &visitor) {
+            match resolve(video, c, want, &visitor) {
                 Ok(s) => {
                     lock(&STREAMS).insert(key, (s.clone(), now_ms()));
                     if store::PREFS.get("visitor").as_ref() != Some(&visitor) {
@@ -925,7 +981,7 @@ pub fn audio(video: &str) -> Res<Stream> {
 
 const REFUSED: &str = "akış reddedildi";
 
-fn resolve(video: &str, c: &Client, low: bool, visitor: &str) -> Res<Stream> {
+fn resolve(video: &str, c: &Client, want: Want, visitor: &str) -> Res<Stream> {
     let mut client: Value = serde_json::from_str(c.extra).unwrap_or_default();
     client["clientName"] = c.name.into();
     client["clientVersion"] = c.version.into();
@@ -944,7 +1000,7 @@ fn resolve(video: &str, c: &Client, low: bool, visitor: &str) -> Res<Stream> {
         return Err(format!("YouTube HTTP {}", r.status().as_u16()));
     }
     let v: Value = serde_json::from_str(&r.body_mut().read_to_string().map_err(net)?).map_err(net)?;
-    let s = pick(&v, low)?;
+    let s = pick(&v, want)?;
     // Bazı adresler yalnız başını veriyor; şarkı ortasında kesilmesin diye son baytı iste.
     let end = s.len.saturating_sub(1);
     let probe = HTTP.get(&s.url).header("Range", format!("bytes={end}-{end}")).call().map_err(net)?;
@@ -954,16 +1010,17 @@ fn resolve(video: &str, c: &Client, low: bool, visitor: &str) -> Res<Stream> {
     Ok(s)
 }
 
-fn pick(v: &Value, low: bool) -> Res<Stream> {
+fn pick(v: &Value, want: Want) -> Res<Stream> {
     let st = &v["playabilityStatus"];
     if st["status"] != "OK" {
         return Err(str_of(&st["reason"]).unwrap_or("çalınamıyor").into());
     }
+    let kind = if want == Want::Video { "video/" } else { "audio/" };
     let all: Vec<&Value> = v["streamingData"]["adaptiveFormats"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|f| f["mimeType"].as_str().is_some_and(|m| m.starts_with("audio/")) && f["url"].is_string())
+        .filter(|f| f["mimeType"].as_str().is_some_and(|m| m.starts_with(kind)) && f["url"].is_string())
         .collect();
     // Dublajlı / sesli betimleme izleri değil, orijinal ses.
     let original: Vec<&Value> = all
@@ -973,11 +1030,20 @@ fn pick(v: &Value, low: bool) -> Res<Stream> {
         .collect();
     let from = if original.is_empty() { all } else { original };
     let rate = |f: &&&Value| f["averageBitrate"].as_i64().or(f["bitrate"].as_i64()).unwrap_or(0);
-    let f = if low { from.iter().min_by_key(rate) } else { from.iter().max_by_key(rate) }.ok_or("ses akışı bulunamadı")?;
+    let size = |f: &Value| (f["width"].as_u64().unwrap_or(0) as u32, f["height"].as_u64().unwrap_or(0) as u32);
+    let short = |f: &Value| size(f).0.min(size(f).1);
+    let f = match want {
+        Want::Low => from.iter().min_by_key(rate),
+        Want::Best => from.iter().max_by_key(rate),
+        // AV1'i açmak işlemciyi daha çok yorar.
+        Want::Video => from.iter().filter(|f| (1..=720).contains(&short(f))).max_by_key(|f| (short(f), !f["mimeType"].as_str().unwrap_or("").contains("av01"))),
+    }
+    .ok_or("akış bulunamadı")?;
     Ok(Stream {
         url: f["url"].as_str().unwrap_or("").into(),
         ext: if f["mimeType"].as_str().is_some_and(|m| m.contains("webm")) { "webm" } else { "m4a" },
         len: f["contentLength"].as_str().and_then(|l| l.parse().ok()).ok_or("akış boyutu bilinmiyor")?,
+        size: size(f),
     })
 }
 
@@ -997,6 +1063,29 @@ mod tests {
         assert_eq!(parse_link("https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=q"), Some(Err("dQw4w9WgXcQ".into())));
         assert_eq!(parse_link("https://youtube.com/playlist?list=PLab-1"), Some(Ok("PLab-1".into())));
         assert_eq!(parse_link("radiohead"), None);
+    }
+
+    #[test]
+    fn finds_the_same_song_as_video() {
+        let s = |title: &str, artist: &str| Song { title: title.into(), artist: artist.into(), ..Default::default() };
+        let same = |a: &str, b: &str| same_song(&s(a, "Duman"), &s(b, "Duman"));
+        assert!(same("Her Şeyi Yak", "Duman - Her Şeyi Yak (Official Video)"));
+        assert!(same("Gece (feat. Ada)", "GECE"));
+        assert!(!same("Her Şeyi Yak", "Her Şeyi Yak (Live)"));
+        assert!(!same("Sky Pt. 2", "Sky Pt. 3") && !same("7", "8"));
+        assert!(!same_song(&s("Creep", "Radiohead"), &s("Creep", "Jennel Garcia")));
+    }
+
+    #[test]
+    fn hides_videos() {
+        let row = |id: &str, kind: &str| {
+            json!({"musicTwoRowItemRenderer": {"title": {"runs": [{"text": id}]}, "navigationEndpoint": {"watchEndpoint": {"videoId": id,
+                "watchEndpointMusicSupportedConfigs": {"watchEndpointMusicConfig": {"musicVideoType": kind}}}}}})
+        };
+        let r = json!({"musicCarouselShelfRenderer": {"header": {"musicCarouselShelfBasicHeaderRenderer": {"title": {"runs": [{"text": "x"}]}}},
+            "contents": [row("a", "MUSIC_VIDEO_TYPE_ATV"), row("b", "MUSIC_VIDEO_TYPE_OMV"), row("c", "MUSIC_VIDEO_TYPE_UGC")]}});
+        let v = shelves(&r);
+        assert!(matches!(&v[0].items[..], [Item::Song(s)] if s.id == "yt:a"), "{v:?}");
     }
 
     #[test]
@@ -1029,10 +1118,10 @@ mod tests {
             f(130, "audio/webm; codecs=opus", "hi?xtags=acont%3Doriginal", json!({"id": "tr"})),
             f(50, "audio/mp4", "lo?xtags=acont%3Doriginal", json!({"id": "tr"})),
         ]}});
-        assert!(pick(&v, false).unwrap().url.starts_with("hi"));
-        let lo = pick(&v, true).unwrap();
+        assert!(pick(&v, Want::Best).unwrap().url.starts_with("hi"));
+        let lo = pick(&v, Want::Low).unwrap();
         assert!(lo.url.starts_with("lo") && lo.ext == "m4a");
-        assert_eq!(pick(&json!({"playabilityStatus": {"status": "ERROR", "reason": "Yok"}}), false).unwrap_err(), "Yok");
+        assert_eq!(pick(&json!({"playabilityStatus": {"status": "ERROR", "reason": "Yok"}}), Want::Best).unwrap_err(), "Yok");
     }
 
     /// Gerçek YouTube'a karşı: `cargo test -- --ignored`
@@ -1049,9 +1138,9 @@ mod tests {
                 let items = &p.shelves[0].items;
                 let songs = || items.iter().filter_map(|i| if let Item::Song(s) = i { Some(s) } else { None });
                 assert!(songs().count() > 3 && songs().all(|s| !s.artist.is_empty() && duration(&s.artist) == 0), "{items:#?}");
-                for k in ["songs", "videos", "artists", "playlists"] {
+                for k in ["songs", "artists", "playlists"] {
                     let r = search_kind("radiohead", k).unwrap();
-                    let ok = |i: &Item| matches!((k, i), ("artists", Item::Artist(_)) | ("playlists", Item::List(_)) | ("songs" | "videos", Item::Song(_)));
+                    let ok = |i: &Item| matches!((k, i), ("artists", Item::Artist(_)) | ("playlists", Item::List(_)) | ("songs", Item::Song(_)));
                     assert!(!r.shelves[0].items.is_empty() && r.shelves[0].items.iter().all(ok), "{k}: {r:#?}");
                     assert!(k != "songs" || r.shelves[0].items.iter().any(|i| matches!(i, Item::Song(s) if s.secs > 0)), "süre yok");
                 }
@@ -1067,6 +1156,14 @@ mod tests {
                 assert!(!r.songs.is_empty() && !r.shelves.is_empty() && !r.title.is_empty());
                 let (songs, chips) = radio(r.songs[0].video_id().unwrap(), None).unwrap();
                 assert!(songs.len() > 10 && chips.len() > 2, "{chips:?}");
+            });
+            s.spawn(|| {
+                let song = |title: &str, artist: &str| Song { id: "yt:x".into(), title: title.into(), artist: artist.into(), ..Default::default() };
+                assert_eq!(video_of(&song("INTO THE FLOOR", "RomancePlanet")).unwrap().0, "31Iy304zNn8");
+                assert_eq!(video_of(&song("Her Şeyi Yak", "Duman")).unwrap().0, "mGr_5vbL80Y");
+                assert_eq!(video_of(&song("Creep", "Radiohead")).map(|v| v.0).filter(|v| v == "qISirGv3Mho"), None, "başkasının yorumu");
+                let v = video("31Iy304zNn8").unwrap();
+                assert_eq!(v.size, (960, 720));
             });
             s.spawn(|| {
                 let l = lyrics("JQhVutggvvE").unwrap().unwrap();

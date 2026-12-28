@@ -106,6 +106,10 @@ jobs:
         if: matrix.name == 'windows'
         run: powershell -ExecutionPolicy Bypass -File native/windows/package.ps1 2>&1 | tee build.log
 
+      - name: Video kareleri
+        working-directory: native
+        run: PATH="$PWD/target/dist/flux-music/mpv:$PATH" cargo test --release --locked mpv_ -- --ignored 2>&1 | tee ../build.log
+
       - name: Kur ve aç (Windows)
         if: matrix.name == 'windows'
         run: powershell -ExecutionPolicy Bypass -File native/windows/smoke.ps1 2>&1 | tee build.log

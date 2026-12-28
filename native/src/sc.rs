@@ -779,14 +779,14 @@ fn score(sg: &Song, title: &str, c: &Song) -> f64 {
     same + time
 }
 
-fn words(t: &str) -> HashSet<String> {
+pub fn words(t: &str) -> HashSet<String> {
     // shortcut: yalnız Latin aksanları; başka yazılar olduğu gibi karşılaştırılır.
     const FROM: &str = "çğışöüâîûáéíóúàèìòùäëïñãõåêô";
     const TO: &str = "cgisouaiuaeiouaeiouaeinaoaeo";
     let fold = |c: char| FROM.chars().position(|f| f == c).and_then(|i| TO.chars().nth(i)).unwrap_or(c);
     let t: String = t.to_lowercase().replace('\u{307}', "").chars().map(fold).collect();
     let skip = ["feat", "ft", "the", "and", "ve", "official", "audio", "video", "remastered", "remaster"];
-    t.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 1 && !skip.contains(w)).map(Into::into).collect()
+    t.split(|c: char| !c.is_alphanumeric()).filter(|w| (w.chars().count() > 1 || w.parse::<u8>().is_ok()) && !skip.contains(w)).map(Into::into).collect()
 }
 
 /// Yereldeki beğeniyi de işaretle.

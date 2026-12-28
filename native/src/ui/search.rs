@@ -17,13 +17,12 @@ pub struct Search {
 }
 
 impl Search {
-    pub fn reset(&mut self, mode: Mode) {
-        let filter = if mode == Mode::Sc && self.filter == "videos" { "" } else { self.filter };
-        *self = Search { filter, seq: self.seq + 1, ..Default::default() };
+    pub fn reset(&mut self) {
+        *self = Search { filter: self.filter, seq: self.seq + 1, ..Default::default() };
     }
 }
 
-const YT: [(&str, &str); 6] = [("", "Tümü"), ("songs", "Şarkılar"), ("videos", "Videolar"), ("albums", "Albümler"), ("artists", "Sanatçılar"), ("playlists", "Listeler")];
+const YT: [(&str, &str); 5] = [("", "Tümü"), ("songs", "Şarkılar"), ("albums", "Albümler"), ("artists", "Sanatçılar"), ("playlists", "Listeler")];
 const SC: [(&str, &str); 5] = [("", "HEPSİ"), ("songs", "PARÇALAR"), ("artists", "KİŞİLER"), ("albums", "ALBÜMLER"), ("playlists", "LİSTELER")];
 
 fn is_link(q: &str) -> bool {

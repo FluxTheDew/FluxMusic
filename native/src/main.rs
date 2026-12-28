@@ -16,6 +16,7 @@ mod store;
 mod suggest;
 mod ui;
 mod update;
+mod video;
 mod yt;
 
 fn main() {
