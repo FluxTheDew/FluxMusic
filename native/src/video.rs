@@ -111,7 +111,8 @@ fn run(id: &str, s: &Shared, tx: &mut Sender<Msg>) -> Res<()> {
             let at = start + k * 1000 / FPS;
             k += 1;
             let mut now = player::snapshot().clock();
-            while !clock.jumped(now) && now < at && !stopped() {
+            // İlk kare beklemez: duraklatılmışken saat başlangıcın az gerisinde kalabilir.
+            while !clock.jumped(now) && now < at && k > 1 && !stopped() {
                 nap();
                 now = player::snapshot().clock();
             }
