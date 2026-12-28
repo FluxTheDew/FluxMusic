@@ -52,8 +52,6 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
-    // Ortak çekirdek (masaüstüyle aynı kaynaklar): YouTube, SoundCloud, kitaplık, indirmeler.
-    sourceSets["main"].java.srcDir("../core/src/main/kotlin")
     packaging {
         resources {
             excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/*.kotlin_module")
@@ -80,4 +78,6 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation(kotlin("test"))
+    testImplementation("org.json:json:20240303") // Android'deki yerleşik sürüm testte boş
 }
