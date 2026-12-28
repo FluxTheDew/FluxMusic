@@ -741,6 +741,16 @@ pub fn video_for(sg: &Song) -> Res<String> {
     if let Some(v) = SCYT.get(&sg.id).filter(|v| !v.is_empty()) {
         return Ok(v);
     }
+    let Some((_, vid)) = same_on_youtube(sg)?.filter(|b| b.0 >= 0.5) else {
+        return Err("SoundCloud'da burada çalınamıyor, YouTube'da da bulunamadı".into());
+    };
+    SCYT.set(&sg.id, &vid);
+    log("SYS", format!("{}: SoundCloud'da engelli, YouTube'dan çalınıyor", sg.title));
+    Ok(vid)
+}
+
+/// Aynı şarkının YouTube'daki en yakın karşılığı: (benzerlik 0–2, kimlik).
+pub fn same_on_youtube(sg: &Song) -> Res<Option<(f64, String)>> {
     static NOISE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)[\[(](official|audio|video|lyrics?|visuali[sz]er|hd|hq|free download|out now)[^\])]*[\])]").unwrap());
     let title = NOISE.replace_all(&sg.title, "").split_whitespace().collect::<Vec<_>>().join(" ");
@@ -748,13 +758,7 @@ pub fn video_for(sg: &Song) -> Res<String> {
     let q = if title.contains(" - ") { title.clone() } else { format!("{} {title}", sg.artist) };
     let found = yt::search_songs(&q)?;
     let best = found.iter().take(10).map(|c| (score(sg, &title, c), c)).max_by(|a, b| a.0.total_cmp(&b.0));
-    let Some((_, c)) = best.filter(|b| b.0 >= 0.5) else {
-        return Err("SoundCloud'da burada çalınamıyor, YouTube'da da bulunamadı".into());
-    };
-    let vid = c.video_id().unwrap_or_default().to_owned();
-    SCYT.set(&sg.id, &vid);
-    log("SYS", format!("{}: SoundCloud'da engelli, YouTube'dan çalınıyor", sg.title));
-    Ok(vid)
+    Ok(best.and_then(|(n, c)| Some((n, c.video_id()?.to_owned()))))
 }
 
 /// Ad benzerliği + süre yakınlığı; süresi çok farklı olan (başka sürüm) elenir.

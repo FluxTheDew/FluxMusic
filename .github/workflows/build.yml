@@ -84,7 +84,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake pkg-config libxkbcommon-x11-dev libwayland-dev libfontconfig-dev \
-            xvfb dbus mpv imagemagick mesa-vulkan-drivers
+            xvfb xdotool dbus mpv imagemagick mesa-vulkan-drivers
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -118,7 +118,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
-          path: native/target/dist/Flux-Music-*
+          path: |
+            native/target/dist/Flux-Music-*
+            native/target/dist/ekran-*.png
 
   release:
     needs: [android, desktop]

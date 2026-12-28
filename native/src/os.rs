@@ -228,6 +228,11 @@ mod sys {
 
     /// Yardımcı program: paketle gelen, winget/scoop ile kurulan ya da PATH'teki. Konsol penceresi açılmaz.
     pub fn command(name: &str) -> Command {
+        if Path::new(name).is_absolute() {
+            let mut c = Command::new(name);
+            c.creation_flags(CREATE_NO_WINDOW);
+            return c;
+        }
         let file = format!("{name}.exe");
         let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
         let here = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(name).join(&file)));

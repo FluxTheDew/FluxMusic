@@ -603,6 +603,7 @@ fn how_panel() -> AnyElement {
         ("Ctrl + ← →", "önceki / sonraki şarkı"),
         ("Ctrl + ↑ ↓", "ses"),
         ("M", "sesi kapat / aç"),
+        ("L", "şarkı sözleri"),
         ("Ctrl + F", "ara"),
         ("Ctrl + J", "sıra panelini aç / kapat"),
         ("Ctrl + ,", "ayarlar"),

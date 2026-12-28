@@ -272,9 +272,15 @@ impl Ui {
 
     /// Rafı yumuşakça kaydır.
     pub fn slide(&mut self, h: &ScrollHandle, dir: f32, cx: &mut Context<Self>) {
-        let from = f32::from(h.offset().x);
-        let to = (from - f32::from(h.bounds().size.width) * 0.9 * dir).clamp(-f32::from(h.max_offset().x), 0.);
-        self.glide = Some((h.clone(), from, to, Instant::now()));
+        let o = h.offset();
+        self.glide_to(h, point(o.x - h.bounds().size.width * 0.9 * dir, o.y), cx);
+    }
+
+    /// Alanı `to` konumuna yumuşakça kaydır.
+    pub fn glide_to(&mut self, h: &ScrollHandle, to: Point<Pixels>, cx: &mut Context<Self>) {
+        let max = h.max_offset();
+        let to = point(to.x.clamp(-max.x, px(0.)), to.y.clamp(-max.y, px(0.)));
+        self.glide = Some((h.clone(), h.offset(), to, Instant::now()));
         cx.notify();
     }
 
@@ -282,7 +288,7 @@ impl Ui {
     pub fn gestures(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         if let Some((h, from, to, at)) = &self.glide {
             let k = (at.elapsed().as_secs_f32() / 0.35).min(1.);
-            h.set_offset(point(px(from + (to - from) * (1. - (1. - k).powi(3))), h.offset().y));
+            h.set_offset(*from + (*to - *from) * (1. - (1. - k).powi(3)));
             if k >= 1. {
                 self.glide = None;
             }

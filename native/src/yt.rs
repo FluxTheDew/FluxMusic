@@ -685,6 +685,53 @@ pub fn radio(video: &str, chip: Option<&Chip>) -> Res<(Vec<Song>, Vec<Chip>)> {
     panel(body).map(|(_, s, c)| (s, c))
 }
 
+// --- şarkı sözleri --------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lyrics {
+    /// (başlangıç ms, satır); zamanı bilinmiyorsa None.
+    pub lines: Vec<(Option<i64>, String)>,
+    /// "Kaynak: …"
+    pub source: String,
+}
+
+/// Şarkının sözleri; yoksa None. Zamanlı hâlini yalnız telefon istemcisi alıyor, o da yoksa düz metin.
+pub fn lyrics(video: &str) -> Res<Option<Lyrics>> {
+    let r = post("next", json!({"videoId": video}), "")?;
+    let Some(id) = all(&r, "browseId").into_iter().filter_map(str_of).find(|b| b.starts_with("MPLY")) else { return Ok(None) };
+    if let Some(l) = timed_lyrics(id).as_ref().and_then(parse_lyrics).filter(|l| l.lines.iter().any(|x| x.0.is_some())) {
+        return Ok(Some(l));
+    }
+    Ok(parse_lyrics(&browse(id)?))
+}
+
+fn timed_lyrics(id: &str) -> Option<Value> {
+    const VERSION: &str = "7.21.50";
+    let body = json!({"browseId": id, "context": {"client": {"clientName": "ANDROID_MUSIC", "clientVersion": VERSION, "hl": "tr", "gl": "TR"}}});
+    let mut r = HTTP
+        .post(format!("{ORIGIN}/youtubei/v1/browse?prettyPrint=false"))
+        .header("Content-Type", "application/json")
+        .header("User-Agent", format!("com.google.android.apps.youtube.music/{VERSION} (Linux; U; Android 14) gzip"))
+        .send(body.to_string())
+        .ok()
+        .filter(|r| r.status() == 200)?;
+    serde_json::from_str(&r.body_mut().read_to_string().ok()?).ok()
+}
+
+fn parse_lyrics(r: &Value) -> Option<Lyrics> {
+    if let Some(timed) = first(r, "timedLyricsData").and_then(Value::as_array) {
+        let line = |l: &Value| {
+            let at = &l["cueRange"]["startTimeMilliseconds"];
+            Some((at.as_str().and_then(|s| s.parse().ok()).or(at.as_i64()), l["lyricLine"].as_str()?.trim().to_owned()))
+        };
+        let source = first(r, "sourceMessage").and_then(str_of).unwrap_or_default().into();
+        return Some(Lyrics { lines: timed.iter().filter_map(line).collect(), source });
+    }
+    let shelf = first(r, "musicDescriptionShelfRenderer")?;
+    let body = text(&shelf["description"]);
+    (!body.trim().is_empty()).then(|| Lyrics { lines: body.lines().map(|l| (None, l.trim().to_owned())).collect(), source: text(&shelf["footer"]) })
+}
+
 /// Yapıştırılan YouTube linki: (liste kimliği | video kimliği).
 pub fn parse_link(u: &str) -> Option<Result<String, String>> {
     if !u.contains("youtube.com/") && !u.contains("youtu.be/") {
@@ -953,6 +1000,17 @@ mod tests {
     }
 
     #[test]
+    fn lyrics_timed_and_plain() {
+        let t = json!({"x": {"timedLyricsModel": {"lyricsData": {"timedLyricsData": [
+            {"lyricLine": "bir", "cueRange": {"startTimeMilliseconds": "1200"}}, {"lyricLine": " iki ", "cueRange": {}}], "sourceMessage": "Kaynak: X"}}}});
+        assert_eq!(parse_lyrics(&t).unwrap(), Lyrics { lines: vec![(Some(1200), "bir".into()), (None, "iki".into())], source: "Kaynak: X".into() });
+        let p = json!({"musicDescriptionShelfRenderer": {"description": {"runs": [{"text": "bir\r\n\niki"}]}, "footer": {"runs": [{"text": "Kaynak: Y"}]}}});
+        let l = parse_lyrics(&p).unwrap();
+        assert_eq!((l.lines.len(), l.lines[2].1.as_str(), l.source.as_str()), (3, "iki", "Kaynak: Y"));
+        assert!(parse_lyrics(&json!({"messageRenderer": {}})).is_none());
+    }
+
+    #[test]
     fn session_needs_login_cookies() {
         let c = |n: &str| (n.to_owned(), "v".to_owned());
         assert!(session_cookie(&[c("SAPISID"), c("SID")]).is_some());
@@ -1009,6 +1067,10 @@ mod tests {
                 assert!(!r.songs.is_empty() && !r.shelves.is_empty() && !r.title.is_empty());
                 let (songs, chips) = radio(r.songs[0].video_id().unwrap(), None).unwrap();
                 assert!(songs.len() > 10 && chips.len() > 2, "{chips:?}");
+            });
+            s.spawn(|| {
+                let l = lyrics("JQhVutggvvE").unwrap().unwrap();
+                assert!(l.lines.len() > 10 && l.lines[1].0.is_some() && !l.source.is_empty(), "{:?}", l.lines.len());
             });
             for v in ["dQw4w9WgXcQ", "kXYiU_JCYtU", "u5CVsCnxyXg"] {
                 s.spawn(move || assert!(audio(v).unwrap().len > 1_000_000));

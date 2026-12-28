@@ -9,7 +9,7 @@ pub const DOCK: f32 = 21.;
 impl Ui {
     /// Sayfanın eni (rem).
     pub fn width(&self, window: &Window) -> f32 {
-        window.viewport_size().width / window.rem_size() - SIDE - if self.dock { DOCK } else { 0. }
+        window.viewport_size().width / window.rem_size() - SIDE - if self.dock.is_some() { DOCK } else { 0. }
     }
 
     fn topbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -229,7 +229,10 @@ impl Render for Ui {
         }
         // En üstteki sayfa; altındakiler çizilmez.
         let (page, seq) = match Over::ALL.into_iter().rev().find(|o| self.is(*o)) {
-            Some(Over::Player) => (self.track_page(window, cx), self.layer(Over::Player).seq),
+            Some(Over::Player) => {
+                let page = if self.track_open() { self.track_page(window, cx) } else { self.cover_page(window, cx) };
+                (page, self.layer(Over::Player).seq)
+            }
             Some(Over::Settings) => (self.settings_page(cx), self.layer(Over::Settings).seq),
             Some(Over::Sheet) => self.sheet_page(window, cx),
             None => {
@@ -260,7 +263,7 @@ impl Render for Ui {
             let el = if t.out { play(el, id, "toast", IN, rise) } else { play(el, id, "toast", OUT, move |d, t| rise(d, 1. - t)) };
             div().absolute().right(rems(1.)).bottom(rems(0.9)).max_w(rems(26.)).child(el)
         });
-        let dock = self.dock.then(|| self.dock_panel(window, cx));
+        let dock = self.dock.map(|d| self.dock_panel(d, window, cx));
         div()
             .size_full()
             .relative()

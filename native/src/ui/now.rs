@@ -1,4 +1,4 @@
-//! Sağdaki panel: çalan şarkı, sıra ve öneriler. SoundCloud parçasının sayfası track.rs'te.
+//! Sağdaki panel (sıra, öneriler, sözler) ve büyük çalma sayfası. SoundCloud parçasının sayfası track.rs'te.
 
 use super::parts::{Look, ROW};
 use super::track::TrackPage;
@@ -11,9 +11,36 @@ pub struct Now {
     /// Dalga formunun ekrandaki yeri (sol, en).
     pub wave_at: Rc<Cell<(f32, f32)>>,
     pub hint: String,
+    /// Panel kapalıydı, çalma sayfası için açıldı.
+    pub lent: bool,
+    lyrics: Option<LyricsOf>,
     waiting: Option<Instant>,
     /// Sıradaki şarkılar; sıra ya da kitaplık değişince yenilenir.
     songs: Option<(u64, Arc<Vec<String>>, Rc<Vec<Song>>)>,
+}
+
+/// Çalan şarkının sözleri.
+struct LyricsOf {
+    id: String,
+    got: Got,
+    /// Okunan satır.
+    line: Option<usize>,
+    /// Kullanıcı kendi kaydırdı.
+    held: Option<Instant>,
+}
+
+enum Got {
+    Busy(Instant),
+    Lines(Rc<crate::yt::Lyrics>),
+    Nothing,
+    /// İnternet yoktu; gelince yeniden sorulur.
+    Failed,
+    Error,
+}
+
+/// `pos` anında okunan satır.
+fn line_at(lines: &[(Option<i64>, String)], pos: i64) -> Option<usize> {
+    lines.iter().rposition(|l| l.0.is_some_and(|at| at <= pos))
 }
 
 /// Sırada `from` → `to` taşınınca `c` nereye gelir.
@@ -27,19 +54,158 @@ fn moved(c: usize, from: usize, to: usize) -> usize {
 }
 
 impl Ui {
-    pub fn toggle_dock(&mut self, cx: &mut Context<Self>) {
-        self.dock = !self.dock;
-        PREFS.set("dock", if self.dock { "true" } else { "false" });
+    /// Sekmeyi aç; zaten açıksa paneli kapat.
+    pub fn toggle_dock(&mut self, d: Dock, cx: &mut Context<Self>) {
+        self.set_dock(if self.dock == Some(d) { None } else { Some(d) }, cx);
+    }
+
+    fn set_dock(&mut self, d: Option<Dock>, cx: &mut Context<Self>) {
+        self.dock = d;
+        self.now.lent &= d.is_some();
+        // Ödünç panelde sekme değiştirmek kalıcı tercih değil.
+        if !self.now.lent {
+            PREFS.set("dock", match d {
+                None => "false",
+                Some(Dock::Queue) => "true",
+                Some(Dock::Lyrics) => "lyrics",
+            });
+        }
+        self.watch_lyrics(cx);
         cx.notify();
     }
 
-    /// Çubuktaki şarkıya tıklandı: SoundCloud'da parçanın sayfası, YouTube'da sıra paneli.
+    /// Çalan şarkının büyük sayfasını aç / kapat.
     pub fn open_player(&mut self, cx: &mut Context<Self>) {
-        if !self.track_open() {
-            return self.toggle_dock(cx);
+        if self.is(Over::Player) {
+            return self.hide(Over::Player, cx);
         }
-        if self.is(Over::Player) { self.hide(Over::Player, cx) } else { self.show(Over::Player, cx) }
+        self.show(Over::Player, cx);
+        if self.dock.is_none() {
+            self.dock = Some(Dock::Queue);
+            self.now.lent = true;
+        }
         self.watch_track(cx);
+    }
+
+    /// Büyük kapak; sırayla sözler yanındaki panelde.
+    pub fn cover_page(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(s) = self.snap.current().and_then(|i| song(i)) else { return div().into_any_element() };
+        // Üst çubuk ve çalar çubuğu düşünce kalan yükseklik.
+        let h = window.viewport_size().height / window.rem_size() - 3.4 - 5.2;
+        let side = (self.width(window) - 4.).min(h - 4.).clamp(10., 48.);
+        let art = match covers::wide(&s.thumb, 720, 720, cx) {
+            Some(p) => p.into_any_element(),
+            None => div().size_full().flex().items_center().justify_center().fs(5., 1.).fg(LINE2).child("♪").into_any_element(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Right, cx.listener(|u, e: &MouseDownEvent, _, cx| u.current_menu(Some(e.position), cx)))
+            .child(div().size(rems(side)).flex_none().bg(rgb(PANEL)).border_1().border_color(rgb(LINE)).child(art))
+            .into_any_element()
+    }
+
+    // --- şarkı sözleri --------------------------------------------------------------------------------------------
+
+    /// Sözler görünürken: şarkı değiştiyse getir, okunan satırı izle. Ekran değiştiyse true.
+    pub fn watch_lyrics(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.dock != Some(Dock::Lyrics) {
+            return false;
+        }
+        let Some(s) = self.snap.current().and_then(|i| song(i)) else { return false };
+        // İnternet gelince yeniden dene.
+        if self.now.lyrics.as_ref().is_none_or(|l| l.id != s.id || self.online && matches!(l.got, Got::Failed)) {
+            let id = s.id.clone();
+            self.now.lyrics = Some(LyricsOf { id: id.clone(), got: if self.online { Got::Busy(Instant::now()) } else { Got::Failed }, line: None, held: None });
+            self.scroll("lyrics").set_offset(point(px(0.), px(0.)));
+            if self.online {
+                self.job(
+                    move || match s.video_id() {
+                        Some(v) => crate::yt::lyrics(v),
+                        // SoundCloud ve yerel şarkı: YouTube'daki aynısının sözleri.
+                        None => match crate::sc::same_on_youtube(&s)?.filter(|b| b.0 >= 1.3) {
+                            Some((_, v)) => crate::yt::lyrics(&v),
+                            None => Ok(None),
+                        },
+                    },
+                    move |u, r, _| {
+                        let Some(l) = u.now.lyrics.as_mut().filter(|l| l.id == id) else { return };
+                        l.got = match r {
+                            Ok(Some(x)) => Got::Lines(Rc::new(x)),
+                            Ok(None) => Got::Nothing,
+                            Err(e) => {
+                                log("ERR", format!("sözler alınamadı: {e}"));
+                                Got::Error
+                            }
+                        };
+                    },
+                    cx,
+                );
+            }
+            return true;
+        }
+        let pos = self.snap.pos;
+        let scroll = self.scroll("lyrics");
+        let Some(l) = &mut self.now.lyrics else { return false };
+        let Got::Lines(x) = &l.got else { return false };
+        let line = line_at(&x.lines, pos);
+        if line == l.line {
+            return false;
+        }
+        l.line = line;
+        // Kullanıcı kendisi kaydırdıysa birkaç saniye elleme.
+        let held = l.held.is_some_and(|t| t.elapsed() < Duration::from_secs(4));
+        if let Some(b) = line.filter(|_| !held).and_then(|k| scroll.bounds_for_item(k)) {
+            let to = scroll.bounds().center().y - b.center().y;
+            self.glide_to(&scroll, point(px(0.), to), cx);
+        }
+        true
+    }
+
+    fn lyrics_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(l) = &self.now.lyrics else { return empty_box("çalan şarkı yok").into_any_element() };
+        let (x, now) = match &l.got {
+            Got::Busy(t) => return anim::spinner(*t),
+            Got::Nothing => return empty_box("bu şarkının sözü yok").into_any_element(),
+            Got::Failed => return empty_box("internet yok").into_any_element(),
+            Got::Error => return empty_box("sözler alınamadı").into_any_element(),
+            Got::Lines(x) => (x.clone(), l.line),
+        };
+        let timed = x.lines.iter().any(|l| l.0.is_some());
+        let rows = x.lines.iter().enumerate().map(|(k, (at, t))| {
+            let d = div().id(("lyric", k)).flex_none().px(rems(1.)).py(rems(0.4)).min_h(rems(1.6)).fs(1.05, 1.45).fg(match now {
+                Some(n) if n == k => TEXT,
+                _ if timed => TEXT3,
+                _ => TEXT2,
+            });
+            let d = d.when(now == Some(k), |d| d.bold()).child(t.clone());
+            match *at {
+                Some(at) => d.cursor_pointer().hover(|s| s.text_color(rgb(TEXT))).on_click(cx.listener(move |u, _, _, _| {
+                    if let Some(l) = &mut u.now.lyrics {
+                        l.held = None;
+                    }
+                    post(move |p| p.seek(at));
+                })),
+                None => d,
+            }
+        });
+        let rows: Vec<_> = rows.collect();
+        self.page("lyrics")
+            .pt(rems(0.8))
+            .pb(rems(12.))
+            .flex()
+            .flex_col()
+            .on_scroll(cx.listener(|u, _, _, _| {
+                u.glide = None;
+                if let Some(l) = &mut u.now.lyrics {
+                    l.held = Some(Instant::now());
+                }
+            }))
+            .children(rows)
+            .child(div().flex_none().px(rems(1.)).pt(rems(1.2)).fs(0.7, 1.3).fg(TEXT3).child(x.source.clone()))
+            .into_any_element()
     }
 
     pub fn open_current_artist(&mut self, cx: &mut Context<Self>) {
@@ -188,30 +354,40 @@ impl Ui {
     }
 
     /// Sağdaki panel. Listelerden buraya bırakılan şarkılar sıraya eklenir.
-    pub fn dock_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let current = self.snap.current().and_then(|i| song(i));
-        // Alçak pencerede sıraya yer kalsın.
-        let tall = window.viewport_size().height / window.rem_size() > 50.;
-        let cover = current.filter(|_| tall).map(|s| {
-            let art = match covers::picture(&s.thumb, 16., cx) {
-                Some(p) => p.into_any_element(),
-                None => div().size_full().flex().items_center().justify_center().fs(3.5, 1.).fg(LINE2).child("♪").into_any_element(),
-            };
-            div().px(rems(0.6)).child(div().w_full().aspect_square().bg(rgb(PANEL)).border_1().border_color(rgb(LINE)).child(art))
-        });
-        let queue = self.queue_panel(window, cx);
-        let sugg = self.suggest_panel(cx);
+    pub fn dock_panel(&mut self, tab: Dock, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let tabs = [("dock-queue", "SIRADAKİ", Dock::Queue), ("dock-lyrics", "ŞARKI SÖZLERİ", Dock::Lyrics)];
+        let tabs = tabs.map(|(id, t, d)| sound::big_tab(id, t, tab == d, 0.76).on_click(cx.listener(move |u, _, _, cx| u.set_dock(Some(d), cx))));
+        let body = match tab {
+            Dock::Lyrics => self.lyrics_panel(cx),
+            Dock::Queue => {
+                // Alçak pencerede sıraya yer kalsın; çalma sayfasında kapak zaten ortada.
+                let tall = window.viewport_size().height / window.rem_size() > 50. && !self.is(Over::Player);
+                let cover = self.snap.current().filter(|_| tall).and_then(|i| song(i)).map(|s| {
+                    let art = match covers::picture(&s.thumb, 16., cx) {
+                        Some(p) => p.into_any_element(),
+                        None => div().size_full().flex().items_center().justify_center().fs(3.5, 1.).fg(LINE2).child("♪").into_any_element(),
+                    };
+                    div().px(rems(0.6)).child(div().w_full().aspect_square().bg(rgb(PANEL)).border_1().border_color(rgb(LINE)).child(art))
+                });
+                let queue = self.queue_panel(window, cx);
+                let sugg = self.suggest_panel(cx);
+                self.page("now").px(rems(0.4)).pt(rems(0.9)).pb(rems(2.)).flex().flex_col().gap(rems(1.2)).children(cover).child(queue).child(sugg).into_any_element()
+            }
+        };
         let target = self.drag.as_ref().is_some_and(|d| d.over == Some(Target::Queue) && d.sort.as_ref().is_none_or(|s| s.key != "queue"));
         div()
             .id("dock")
             .w(rems(frame::DOCK))
             .flex_none()
             .h_full()
+            .flex()
+            .flex_col()
             .bg(rgb(if target { 0x1a0b0d } else { 0x0a0a0a }))
             .border_l_1()
             .border_color(if target { rgba(RED_LINE) } else { rgb(LINE) })
             .on_mouse_move(cx.listener(|u, _, _, cx| u.drag_over(Target::Queue, cx)))
-            .child(self.page("now").px(rems(0.4)).pt(rems(0.9)).pb(rems(2.)).flex().flex_col().gap(rems(1.2)).children(cover).child(queue).child(sugg))
+            .child(div().flex().flex_none().items_end().gap(rems(1.4)).h(rems(3.4)).px(rems(1.)).border_b_1().border_color(rgb(LINE)).children(tabs))
+            .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 
@@ -224,6 +400,14 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lyric_line_follows_position() {
+        let l = [(Some(0), "a".to_owned()), (Some(500), "b".into()), (Some(900), "c".into())];
+        let at = |p| super::line_at(&l, p);
+        assert_eq!((at(0), at(499), at(500), at(5000)), (Some(0), Some(0), Some(1), Some(2)));
+        assert_eq!(super::line_at(&[(None, "a".into())], 10), None);
+    }
+
     #[test]
     fn current_follows_moves() {
         let run = |cur: usize, from: usize, to: usize| {

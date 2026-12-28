@@ -67,8 +67,15 @@ pub enum Tab {
 pub enum Over {
     Sheet,
     Settings,
-    /// Çalan SoundCloud parçası.
+    /// Çalan şarkının büyük sayfası.
     Player,
+}
+
+/// Sağ panelin sekmesi.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Dock {
+    Queue,
+    Lyrics,
 }
 
 impl Over {
@@ -150,9 +157,10 @@ pub struct Ui {
     hovers: RefCell<HashMap<SharedString, Entity<bool>>>,
     /// "Diğer" ile açılmış raflar, açık indirme grupları ve parça listeleri.
     open: HashSet<String>,
-    glide: Option<(ScrollHandle, f32, f32, Instant)>,
+    /// Süren yumuşak kaydırma: (alan, nereden, nereye, ne zaman).
+    glide: Option<(ScrollHandle, Point<Pixels>, Point<Pixels>, Instant)>,
     /// Sağdaki sıra paneli açık.
-    dock: bool,
+    dock: Option<Dock>,
     picks: Option<Picks>,
     press: Option<Press>,
     drag: Option<Drag>,
@@ -349,7 +357,11 @@ impl Ui {
             hovers: RefCell::default(),
             open: HashSet::new(),
             glide: None,
-            dock: PREFS.get("dock").as_deref() != Some("false"),
+            dock: match PREFS.get("dock").as_deref() {
+                Some("false") => None,
+                Some("lyrics") => Some(Dock::Lyrics),
+                _ => Some(Dock::Queue),
+            },
             picks: None,
             press: None,
             drag: None,
@@ -396,12 +408,12 @@ impl Ui {
         let mut dirty = !same || jobs != self.jobs;
         self.snap = snap;
         self.jobs = jobs;
-        if self.is(Over::Player) && !self.track_open() {
+        if self.is(Over::Player) && self.snap.current().is_none() {
             self.hide(Over::Player, cx);
         }
         // Dalga formu gösteren sayfalar saniyede üç kez ilerler.
         let waves = self.mode == Mode::Sc || self.sheets.last().is_some_and(|s| s.sound.is_some());
-        dirty |= self.ticks % 3 == 0 && self.snap.playing && (self.is(Over::Player) || waves);
+        dirty |= self.ticks % 3 == 0 && self.snap.playing && (self.is(Over::Player) && self.track_open() || waves);
         dirty |= self.ticks % 10 == 0 && self.is(Over::Settings);
         dirty |= SYNC.iter().any(|s| lock(s).is_some()) && self.ticks % 5 == 0;
         if store::rev() != self.rev {
@@ -427,6 +439,7 @@ impl Ui {
             self.ask_update(cx);
         }
         self.watch_track(cx);
+        dirty |= self.watch_lyrics(cx);
         if dirty {
             cx.notify();
         }
@@ -540,6 +553,10 @@ impl Ui {
 
     fn hide(&mut self, o: Over, cx: &mut Context<Self>) {
         self.layers[o as usize].open = false;
+        // Sayfa için açılmış panel onunla kapanır.
+        if o == Over::Player && std::mem::take(&mut self.now.lent) {
+            self.dock = None;
+        }
         cx.notify();
     }
 
@@ -660,7 +677,7 @@ impl Ui {
                 b.focus(window, cx);
                 b.select_all(window, cx);
             }),
-            "j" if m.control => self.toggle_dock(cx),
+            "j" if m.control => self.toggle_dock(Dock::Queue, cx),
             "," if m.control => self.open_settings(None, cx),
             "escape" if typing && self.modal.is_none() => self.focus.focus(window, cx),
             "escape" => self.escape(cx),
@@ -675,6 +692,7 @@ impl Ui {
             "right" => seek(5000),
             "left" => seek(-5000),
             "m" => bar::toggle_mute(),
+            "l" => self.toggle_dock(Dock::Lyrics, cx),
             "up" => self.pick_step(-1, m.shift, window, cx),
             "down" => self.pick_step(1, m.shift, window, cx),
             "enter" => self.play_picked(cx),

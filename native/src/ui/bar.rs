@@ -38,9 +38,9 @@ impl Render for Bar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = player::snapshot();
         let Some(song) = s.current().and_then(|i| song(i)) else { return div().into_any_element() };
-        let (liked, open) = {
+        let (liked, open, big) = {
             let u = self.ui.read(cx);
-            (u.liked(&song.id), u.dock)
+            (u.liked(&song.id), u.dock, u.is(Over::Player))
         };
         let on_ui = |f: fn(&mut Ui, &mut Context<Ui>)| {
             let ui = self.ui.clone();
@@ -69,8 +69,9 @@ impl Render for Bar {
         let time = |ms: i64| div().w(rems(3.2)).flex_none().flex().justify_center().fs(0.72, 1.).fg(TEXT3).child(clock(ms));
         let ctl = div()
             .flex()
+            .self_center()
+            .occlude()
             .items_center()
-            .justify_center()
             .gap(rems(0.5))
             .child(b("pb-shuf", "shuffle", "sıradakileri karıştır", TEXT2).on_click(on_ui(|u, cx| u.shuffle_next(cx))))
             .child(b("pb-prev", "prev", "önceki (Ctrl+←)", TEXT).on_click(|_, _, _| post(|p| p.prev())))
@@ -91,7 +92,7 @@ impl Render for Bar {
             .flex_col()
             .gap(rems(0.25))
             .child(ctl)
-            .child(div().flex().items_center().child(time(pos)).child(div().flex_1().min_w_0().h(rems(1.)).child(seek.size_full())).child(time(dur)));
+            .child(div().flex().items_center().child(time(pos)).child(div().flex_1().min_w_0().h(rems(1.)).occlude().child(seek.size_full())).child(time(dur)));
         let info = div()
             .flex_1()
             .min_w_0()
@@ -106,16 +107,18 @@ impl Render for Bar {
                     .child(tappable("pb-artist", song.artist.clone()).truncate().fs(0.74, 1.35).fg(TEXT3).hover(|s| s.underline().text_color(rgb(TEXT))).child(if song.artist.is_empty() { "—".into() } else { song.artist.clone() }).on_click(on_ui(|u, cx| u.open_current_artist(cx)))),
             )
             .child(b("pb-like", if liked { "heartOn" } else { "heart" }, "beğen", if liked { RED } else { TEXT2 }).on_click(on_ui(|u, cx| u.like_current(cx))));
+        let tab = |id, ic, label, d| b(id, ic, label, if open == Some(d) { RED } else { TEXT2 });
         let right = div()
-            .flex_1()
-            .min_w_0()
             .flex()
+            .flex_none()
+            .occlude()
             .items_center()
-            .justify_end()
             .gap(rems(0.3))
-            .child(b("pb-queue", "menu", "sıra (Ctrl+J)", if open { RED } else { TEXT2 }).on_click(on_ui(|u, cx| u.toggle_dock(cx))))
+            .child(tab("pb-lyrics", "mic", "şarkı sözleri (L)", Dock::Lyrics).on_click(on_ui(|u, cx| u.toggle_dock(Dock::Lyrics, cx))))
+            .child(tab("pb-queue", "menu", "sıra (Ctrl+J)", Dock::Queue).on_click(on_ui(|u, cx| u.toggle_dock(Dock::Queue, cx))))
             .child(b("pb-mute", if volume == 0 { "mute" } else { "vol" }, "ses (M)", TEXT2).on_click(|_, _, _| toggle_mute()))
-            .child(div().w(rems(7.)).h(rems(1.)).child(vol.size_full()));
+            .child(div().w(rems(7.)).h(rems(1.)).child(vol.size_full()))
+            .child(b("pb-big", if big { "down" } else { "up" }, "çalma sayfası", TEXT2).on_click(on_ui(|u, cx| u.open_player(cx))));
         let menu = self.ui.clone();
         div()
             .id("bar")
@@ -128,10 +131,13 @@ impl Render for Bar {
             .bg(rgb(0x0e0e0e))
             .border_t_1()
             .border_color(rgb(LINE))
+            // Düğme olmayan yeri: büyük çalma sayfası.
+            .cursor_pointer()
+            .on_click(on_ui(|u, cx| u.open_player(cx)))
             .on_mouse_down(MouseButton::Right, move |e, _, cx| menu.update(cx, |u, cx| u.current_menu(Some(e.position), cx)))
             .child(info)
             .child(center)
-            .child(right)
+            .child(div().flex_1().min_w_0().flex().justify_end().child(right))
             .into_any_element()
     }
 }

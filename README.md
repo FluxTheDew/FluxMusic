@@ -30,6 +30,7 @@ Güncelleme uygulamanın içinden gelir: **Ayarlar → Güncelleme**.
 | Ctrl + ↑ ↓, M | ses, sessiz |
 | Ctrl + F | ara |
 | Ctrl + J | sıra paneli |
+| L | şarkı sözleri |
 | Ctrl / Shift + tık | çoklu seçim |
 
 Tek tık seçer, çift tık çalar. Şarkılar sürüklenerek sıralanır, listeye ya da sıraya bırakılır.
