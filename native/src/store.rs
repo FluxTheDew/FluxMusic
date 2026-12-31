@@ -72,10 +72,12 @@ pub fn init(custom: Option<PathBuf>) -> Res<()> {
     Ok(())
 }
 
+pub const ALREADY_OPEN: &str = "Flux Music zaten açık";
+
 /// Dönen dosya açık kaldıkça kilit bizde; süreç ölürse sistem kendiliğinden bırakır.
 pub fn single_instance() -> Res<fs::File> {
     let f = fs::File::create(dir().join("lock")).map_err(|e| format!("kilit dosyası açılamadı: {e}"))?;
-    f.try_lock().map_err(|_| "Flux Music zaten açık")?;
+    f.try_lock().map_err(|_| ALREADY_OPEN)?;
     Ok(f)
 }
 
@@ -98,6 +100,23 @@ pub fn log(tag: &str, text: impl AsRef<str>) {
     if l.len() > 200 {
         l.pop_front();
     }
+}
+
+/// Windows'ta konsol yok: çökme hiçbir iz bırakmadan kapanmasın. Nedeni veri klasöründeki hata.txt'ye
+/// yazılır; arayüzün iş parçacığıysa kullanıcıya da gösterilir.
+pub fn catch_panics() {
+    let ui = std::thread::current().id();
+    std::panic::set_hook(Box::new(move |info| {
+        static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let text = format!("{info} ({})", crate::update::VERSION);
+        eprintln!("ERR {text}");
+        if let Some(d) = DIR.get() {
+            let _ = fs::write(d.join("hata.txt"), &text);
+        }
+        if std::thread::current().id() == ui && !SHOWN.swap(true, Relaxed) {
+            os::alert(&text);
+        }
+    }));
 }
 
 /// Yerel saat, SS:DD:SN.

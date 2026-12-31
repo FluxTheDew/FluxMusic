@@ -81,20 +81,20 @@ impl AssetSource for Assets {
 
 macro_rules! font {
     ($f:literal) => {
-        &include_bytes!(concat!("../../../app/src/main/assets/web/fonts/", $f, ".woff2"))[..]
+        &include_bytes!(concat!("../../", $f, ".woff2"))[..]
     };
 }
 
 pub fn init(cx: &mut App) {
-    // Yazı tipleri web arayüzüyle ortak dosyalardan; GPUI woff2 okuyamadığı için açılışta çevrilir.
+    // GPUI woff2 okuyamadığı için açılışta çevrilir. Aynı adlı yazı tipi tek dosyada olmalı: web'deki gibi
+    // latin/latin-ext diye bölününce Windows harfleri karıştırıyor (İ → Ó). Simgeler (＋ ▶ ⚙ …) de içinde:
+    // sistemde bulunmayabilir.
     let fonts = [
-        font!("noto-Regular"),
-        font!("noto-Medium"),
-        font!("noto-Bold"),
-        font!("jbm-latin-400"),
-        font!("jbm-latin-ext-400"),
-        font!("jbm-latin-700"),
-        font!("jbm-latin-ext-700"),
+        font!("../app/src/main/assets/web/fonts/noto-Regular"),
+        font!("../app/src/main/assets/web/fonts/noto-Medium"),
+        font!("../app/src/main/assets/web/fonts/noto-Bold"),
+        font!("fonts/jbm-400"),
+        font!("fonts/jbm-700"),
     ];
     let ttf = fonts.iter().filter_map(|f| wuff::decompress_woff2(f).ok()).map(Cow::Owned).collect();
     if let Err(e) = cx.text_system().add_fonts(ttf) {
@@ -344,4 +344,42 @@ pub fn range(id: impl Into<SharedString>, value: f32, t: Track, on: impl Fn(f32,
 
 pub fn alpha(c: u32, a: f32) -> Rgba {
     rgba(c << 8 | (a * 255.) as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    /// Arayüzde geçen her simge gömülü yazı tipinde olmalı; yoksa Windows'ta boş kutu çıkar.
+    #[test]
+    fn every_symbol_is_embedded() {
+        fn files(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(d).unwrap().flatten().map(|e| e.path()) {
+                if e.is_dir() { files(&e, out) } else { out.push(e) }
+            }
+        }
+        let mut all = vec![];
+        files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
+        let used: HashSet<char> = all
+            .iter()
+            .flat_map(|f| std::fs::read_to_string(f).unwrap().lines().filter(|l| !l.trim_start().starts_with("//")).flat_map(|l| l.chars().collect::<Vec<_>>()).collect::<Vec<_>>())
+            .filter(|c| matches!(*c, '\u{2190}'..='\u{2bff}' | '\u{ff01}'..='\u{ff5e}' | 'Ğ' | 'ğ' | 'İ' | 'ı' | 'Ş' | 'ş'))
+            .collect();
+        for f in [font!("fonts/jbm-400"), font!("fonts/jbm-700")] {
+            let ttf = wuff::decompress_woff2(f).unwrap();
+            let has = cmap(&ttf);
+            let missing: String = used.iter().filter(|c| !has.contains(&(**c as u32))).collect();
+            assert!(missing.is_empty(), "yazı tipinde yok: {missing}");
+        }
+    }
+
+    /// Yazı tipindeki karakterler (cmap tablosu, biçim 4).
+    fn cmap(ttf: &[u8]) -> HashSet<u32> {
+        let u16_at = |i: usize| u16::from_be_bytes([ttf[i], ttf[i + 1]]) as usize;
+        let u32_at = |i: usize| u16_at(i) << 16 | u16_at(i + 2);
+        let table = (0..u16_at(4)).map(|i| 12 + i * 16).find(|t| &ttf[*t..*t + 4] == b"cmap").map(|t| u32_at(t + 8)).unwrap();
+        let sub = (0..u16_at(table + 2)).map(|i| table + u32_at(table + 4 + i * 8 + 4)).find(|s| u16_at(*s) == 4).unwrap();
+        let n = u16_at(sub + 6);
+        (0..n / 2).flat_map(|i| (u16_at(sub + 16 + n + i * 2) as u32..=u16_at(sub + 14 + i * 2) as u32).filter(|c| *c != 0xffff)).collect()
+    }
 }
