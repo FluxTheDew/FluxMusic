@@ -147,20 +147,20 @@ impl Ui {
         let q = self.find.last.0.clone();
         let body = div().map(|d| match self.find.busy {
             Some(t) => d.child(anim::spinner(t)),
-            None if is_yt => d.children(self.yt_results(&q, cx)),
+            None if is_yt => d.children(self.yt_results(&q, self.width(window) > 58., cx)),
             None => d.children(self.sc_results(&q, window, cx)),
         });
         out = out.child(anim::arrive(body, "found", self.find.busy.is_some()));
         self.page("search").px(rems(2.)).pt(rems(1.4)).pb(rems(3.)).child(out).into_any_element()
     }
 
-    fn yt_results(&self, q: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn yt_results(&self, q: &str, wide: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let page = self.find.page.clone()?;
         let items = self.find.items.clone();
         let songs = Rc::new(parts::songs_of(&items));
         let mut out = div().flex().flex_col();
         if let Some(t) = &page.top {
-            out = out.child(self.top_card(t, cx));
+            out = out.child(self.top_card(t, wide, cx));
         }
         if items.is_empty() && page.top.is_none() {
             return Some(empty_box(format!("“{q}” için sonuç yok")).into_any_element());
@@ -187,8 +187,8 @@ impl Ui {
         Some(out.into_any_element())
     }
 
-    /// En iyi sonuç: solda büyük kart, sağda şarkıları.
-    fn top_card(&self, t: &yt::Top, cx: &mut Context<Self>) -> AnyElement {
+    /// En iyi sonuç: solda büyük kart, sağda (dar pencerede altında) şarkıları.
+    fn top_card(&self, t: &yt::Top, wide: bool, cx: &mut Context<Self>) -> AnyElement {
         let (title, _, thumb) = parts::face(&t.item);
         let list = |id: String, shuffle: bool| {
             cx.listener(move |u: &mut Self, _: &gpui::ClickEvent, _, cx| {
@@ -213,7 +213,7 @@ impl Ui {
         }
         let open = t.item.clone();
         let card = tappable("top", title.clone())
-            .flex_1()
+            .when(wide, |d| d.flex_1())
             .min_w_0()
             .flex()
             .items_center()
@@ -243,8 +243,9 @@ impl Ui {
             .border_1()
             .border_color(rgb(LINE))
             .bg(rgb(0x111111))
+            .when(!wide, |d| d.flex_col())
             .child(card)
-            .when(!rows.is_empty(), |d| d.child(div().w(relative(0.535)).flex_none().border_l_1().border_color(rgb(LINE)).flex().flex_col().justify_center().px(rems(0.4)).py(rems(0.6)).children(rows)))
+            .when(!rows.is_empty(), |d| d.child(div().map(|d| if wide { d.w(relative(0.535)).border_l_1() } else { d.w_full().border_t_1() }).flex_none().border_color(rgb(LINE)).flex().flex_col().justify_center().px(rems(0.4)).py(rems(0.6)).children(rows)))
             .into_any_element()
     }
 

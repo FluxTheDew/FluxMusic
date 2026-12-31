@@ -201,7 +201,10 @@ fn fetch(st: &yt::Stream, part: &Path, id: &str) -> Res<()> {
     let mut f = OpenOptions::new().create(true).append(true).open(part).map_err(io)?;
     let mut pos = f.seek(SeekFrom::End(0)).map_err(io)?;
     if pos > st.len {
-        f.set_len(0).map_err(io)?;
+        // Windows yalnız ekleme için açılmış dosyayı kısalttırmaz.
+        drop(f);
+        std::fs::remove_file(part).map_err(io)?;
+        f = OpenOptions::new().create(true).append(true).open(part).map_err(io)?;
         pos = 0;
     }
     while pos < st.len {

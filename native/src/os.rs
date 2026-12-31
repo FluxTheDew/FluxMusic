@@ -179,6 +179,11 @@ mod sys {
         let _ = Command::new("notify-send").args(["Flux Music açılamadı", text]).status();
     }
 
+    /// Açık olan kopyanın penceresini öne getir; başarıldıysa true.
+    pub fn show_running() -> bool {
+        false
+    }
+
     pub fn set_window(_: &gpui::Window) {}
 
     /// Medya tuşlarının bağlanacağı pencere; henüz yoksa None.
@@ -213,7 +218,7 @@ mod sys {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
     use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CreateEventW, INFINITE, WaitForSingleObject};
     use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, MB_ICONERROR, MessageBoxW, SW_RESTORE, SetForegroundWindow, ShowWindow};
 
     fn wide(s: &str) -> Vec<u16> {
         std::ffi::OsStr::new(s).encode_wide().chain([0]).collect()
@@ -410,6 +415,22 @@ mod sys {
 
     pub fn alert(text: &str) {
         unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide("Flux Music açılamadı").as_ptr(), MB_ICONERROR) };
+    }
+
+    /// Açık olan kopyanın penceresini öne getir; başarıldıysa true.
+    pub fn show_running() -> bool {
+        // Sınıf adı GPUI'nin.
+        let h = unsafe { FindWindowW(wide("Zed::Window").as_ptr(), wide("Flux Music").as_ptr()) };
+        if h.is_null() {
+            return false;
+        }
+        unsafe {
+            if IsIconic(h) != 0 {
+                ShowWindow(h, SW_RESTORE);
+            }
+            SetForegroundWindow(h);
+        }
+        true
     }
 
     static WINDOW: AtomicIsize = AtomicIsize::new(0);

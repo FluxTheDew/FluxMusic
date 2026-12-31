@@ -12,6 +12,7 @@ mod os;
 mod player;
 mod remote;
 mod sc;
+mod stats;
 mod store;
 mod suggest;
 mod ui;
@@ -21,6 +22,7 @@ mod yt;
 
 fn main() {
     os::init();
+    store::catch_panics();
     let mut args = std::env::args().skip(1);
     let data = args.find(|a| a == "--data").and_then(|_| args.next()).map(Into::into);
     // Tek kopya çalışsın: iki kopya aynı kitaplık dosyasını ezer.
@@ -33,10 +35,16 @@ fn main() {
             player::stop();
             store::flush();
             drop(lock);
+            if let Some(e) = ui::FAILED.get() {
+                os::alert(e);
+                std::process::exit(1);
+            }
             if ui::RESTART.load(std::sync::atomic::Ordering::Relaxed) {
                 update::relaunch();
             }
         }
+        // Zaten açıksa ikona tıklamak açık olan pencereyi getirsin.
+        Err(e) if e == store::ALREADY_OPEN && os::show_running() => {}
         Err(e) => {
             store::log("ERR", &e);
             os::alert(&e);
