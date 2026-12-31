@@ -54,7 +54,7 @@ pub fn ago(iso: &str) -> String {
 
 /// Doğrulanmış hesap işareti.
 pub fn check(side: f32) -> gpui::Div {
-    div().size(rems(side)).flex_none().bg(rgb(0x3897f0)).flex().items_center().justify_center().font_family(SANS).fs(side * 0.58, 1.).bold().fg(0xffffff).child("✓")
+    div().size(rems(side)).flex_none().bg(rgb(0x3897f0)).flex().items_center().justify_center().font_family(MONO).fs(side * 0.58, 1.).bold().fg(0xffffff).child("✓")
 }
 
 /// Dalga formu. `mini`: kartlardaki ince, kırmızı dolgulu hâli.

@@ -19,6 +19,7 @@ mod search;
 mod settings;
 mod sheet;
 mod sound;
+mod stats;
 mod theme;
 mod track;
 
@@ -50,6 +51,8 @@ use theme::*;
 pub static RESTART: AtomicBool = AtomicBool::new(false);
 /// Vulkan'la açılamadı: OpenGL'li yeniden başla.
 pub static WANT_GL: AtomicBool = AtomicBool::new(false);
+/// Pencere açılamadıysa nedeni; kapanınca kullanıcıya gösterilir.
+pub static FAILED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -63,6 +66,7 @@ pub enum Tab {
     Feed,
     Search,
     Lib,
+    Stats,
 }
 
 /// Sekmenin yerine açılan sayfalar; sonraki öncekini örter.
@@ -192,6 +196,7 @@ pub struct Ui {
     sound: sound::Sound,
     now: now::Now,
     set: settings::Settings,
+    stats: stats::Page,
     asked_update: bool,
 }
 
@@ -225,7 +230,9 @@ pub fn run() {
                 RESTART.store(true, Relaxed);
                 cx.update(|cx| cx.quit());
             } else if e != "ekran kartı kullanılamıyor" {
-                log("ERR", format!("pencere açılamadı: {e}"));
+                let e = format!("pencere açılamadı: {e}");
+                log("ERR", &e);
+                let _ = FAILED.set(e);
                 cx.update(|cx| cx.quit());
             }
         })
@@ -239,7 +246,14 @@ fn last_bounds(cx: &App) -> WindowBounds {
     let saved = PREFS.get("window").unwrap_or_default();
     let v: Vec<f32> = saved.split(' ').filter_map(|n| n.parse().ok()).collect();
     let (w, h) = if let [w, h, ..] = v[..] { (w.max(960.), h.max(560.)) } else { (1360., 840.) };
-    let b = Bounds::centered(None, size(px(w), px(h)), cx);
+    // Küçük ya da ölçeklenmiş ekranda taşmasın: başlık çubuğu yukarıda kalırsa pencere tutulamaz, kapatılamaz.
+    let b = match cx.primary_display().map(|d| d.visible_bounds()) {
+        Some(v) if v.size.width > px(0.) => {
+            let s = size(px(w).min(v.size.width), px(h).min(v.size.height - px(if cfg!(windows) { 40. } else { 0. })));
+            Bounds::centered_at(v.center(), s)
+        }
+        _ => Bounds::centered(None, size(px(w), px(h)), cx),
+    };
     if v.get(2) == Some(&1.) { WindowBounds::Maximized(b) } else { WindowBounds::Windowed(b) }
 }
 
@@ -402,6 +416,7 @@ impl Ui {
             sound: sound::Sound::default(),
             now: now::Now::default(),
             set: settings::Settings::default(),
+            stats: stats::Page::default(),
             asked_update: false,
         };
         ui.hint_search(window, cx);
@@ -454,6 +469,9 @@ impl Ui {
             self.load_home(false, cx);
         }
         if self.ticks % 10 == 0 {
+            if self.tab == Tab::Stats {
+                self.load_stats(cx);
+            }
             self.ask_update(cx);
         }
         self.watch_track(cx);
@@ -590,6 +608,7 @@ impl Ui {
         match tab {
             Tab::Home => self.load_home(false, cx),
             Tab::Feed => self.load_feed(false, cx),
+            Tab::Stats => self.load_stats(cx),
             _ => {}
         }
         cx.notify();

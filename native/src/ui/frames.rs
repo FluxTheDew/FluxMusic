@@ -32,6 +32,10 @@ impl Stage {
         for k in 0..12 {
             crate::remote::create(&format!("Liste {k}"), ids[k * 20..k * 20 + 60].to_vec());
         }
+        // Son iki ay: akşamları yoğun, bazı günler boş.
+        let now = store::now_ms();
+        let plays: Vec<_> = (0..400i64).filter(|i| i / 7 % 5 != 3).map(|i| (ids[(i * i % 40) as usize].clone(), now - i * 3_600_000 * (3 + i % 3), 60_000 + i % 9 * 20_000)).collect();
+        crate::stats::pretend(&plays);
         player::pretend(Snapshot { ids: Arc::new(ids), index: 2, dur: 200_000, pos: 50_000, want: true, playing: true, volume: 100, ..Default::default() });
         let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new(MONO));
         let shots = std::env::var_os("FLUX_SHOTS").map(Into::into);
@@ -126,6 +130,7 @@ fn frames_speed() {
     s.run("geri", 30, |u, _, cx| u.nav_back(cx));
     s.run("ayarlar", 30, |u, _, cx| u.open_settings(None, cx));
     s.run("ana-sayfa-2", 30, |u, _, cx| u.go_top(Tab::Home, cx));
+    s.run("istatistik", 30, |u, _, cx| u.go_top(Tab::Stats, cx));
     s.run("cal-sayfasi", 30, |u, _, cx| u.open_player(cx));
     s.run("cal-kapan", 30, |u, _, cx| u.open_player(cx));
     s.run("panel-kapan", 30, |u, _, cx| u.toggle_dock(Dock::Queue, cx));

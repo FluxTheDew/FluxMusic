@@ -82,6 +82,7 @@ impl Ui {
             View::Tab(Tab::Feed) => self.feed_page(window, cx),
             View::Tab(Tab::Search) => self.search_page(window, cx),
             View::Tab(Tab::Lib) => self.lib_page(window, cx),
+            View::Tab(Tab::Stats) => self.stats_page(window, cx),
         }
     }
 
@@ -312,6 +313,7 @@ impl Ui {
             .when(self.mode == Mode::Sc, |d| d.child(item("nav-feed", "≈", "Akış", lone && tab == Tab::Feed).on_click(to(Tab::Feed, false))))
             .child(item("nav-lib", "≡", "Kitaplık", lone && tab == Tab::Lib && !dl).on_click(to(Tab::Lib, false)))
             .child(item("nav-dl", "↓", "İndirilenler", lone && tab == Tab::Lib && dl).on_click(to(Tab::Lib, true)))
+            .child(item("nav-stats", "▥", "İstatistikler", lone && tab == Tab::Stats).on_click(to(Tab::Stats, dl)))
             .child(
                 div()
                     .flex()

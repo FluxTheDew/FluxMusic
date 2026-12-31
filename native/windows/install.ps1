@@ -26,6 +26,8 @@ if ($Remove) {
 if ($fresh) {
     New-Item -ItemType Directory -Force $dest | Out-Null
     Copy-Item -Recurse -Force (Join-Path $src '*') $dest
+    # Zip internetten indi diye işaretli kalırsa Windows her açılışta uyarı gösterir; kurmayı kullanıcı seçti.
+    Get-ChildItem -Recurse -File $dest | Unblock-File
 }
 $shell = New-Object -ComObject WScript.Shell
 foreach ($l in $links) {
@@ -34,6 +36,8 @@ foreach ($l in $links) {
     $s.Description = 'YouTube Music ve SoundCloud çalar'
     $s.Save()
 }
+# Masaüstü eski simgeyi önbellekten göstermesin.
+& "$env:WINDIR\System32\ie4uinit.exe" -show
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
     'Not: SoundCloud indirmeleri için ffmpeg gerekir:  winget install Gyan.FFmpeg'
 }

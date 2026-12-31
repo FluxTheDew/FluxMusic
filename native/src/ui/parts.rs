@@ -325,7 +325,7 @@ impl Ui {
             }))
         };
         let glyph = || icon(if on { "pause" } else { "play" }, 1., 0xffffff);
-        let mark = |g: &'static str| div().flex_none().fs(0.72, 1.).fg(RED).child(g);
+        let mark = |g: &'static str| div().flex_none().font_family(MONO).fs(0.72, 1.).fg(RED).child(g);
         let marks = [(s.id.starts_with("local:"), "◆"), (s.offline() && s.remote(), "↓"), (s.liked, "♥")];
         let marks = marks.into_iter().filter(|m| m.0).map(|m| mark(m.1)).collect::<Vec<_>>();
         let title = lettered(div(), ytm, 0.95, 0.86, 1.3).truncate().fg(if off { TEXT3 } else if cur { RED } else { TEXT }).when(off, |d| d.line_through()).child(s.title.clone());
