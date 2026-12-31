@@ -1,0 +1,21 @@
+name: wt
+on: { push: { branches: ["claude/win-test-tmp"] } }
+permissions: { contents: read }
+env: { FLUX_VERSION: dev-test, CARGO_TERM_COLOR: never }
+jobs:
+  new:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: native, shared-key: "", key: "", prefix-key: "v0-rust", save-if: false }
+      - run: powershell -ExecutionPolicy Bypass -File native/windows/package.ps1
+      - run: powershell -ExecutionPolicy Bypass -File wt/new.ps1
+  old:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy: { fail-fast: false, matrix: { mode: [plain, motw] } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: powershell -ExecutionPolicy Bypass -File wt/old.ps1 ${{ matrix.mode }}
