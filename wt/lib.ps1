@@ -14,6 +14,8 @@ public static class W {
  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int c);
  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+ [DllImport("user32.dll",EntryPoint="mouse_event")] static extern void me(uint f,int x,int y,int d,IntPtr e);
+ public static void Wheel(int d){ me(0x800,0,0,d,IntPtr.Zero); }
  public struct R { public int L,T,Rt,B; }
  [StructLayout(LayoutKind.Sequential)] public struct SZ { public int cx,cy; }
  [ComImport,Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
