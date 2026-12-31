@@ -118,6 +118,7 @@ pub struct Player {
     video: Option<String>,
     error: Option<String>,
     pub suggest: Suggest,
+    meter: crate::stats::Meter,
     mpv: Option<os::Pipe>,
     child: Option<Child>,
     #[cfg(test)]
@@ -150,6 +151,7 @@ pub fn stop() {
     let (tx, rx) = channel();
     post(move |p| {
         p.save();
+        p.meter.finish();
         store::PREFS.set("volume", &p.volume.to_string());
         p.send(json!(["quit"]));
         if let Some(mut c) = p.child.take() {
@@ -189,6 +191,7 @@ impl Player {
             video: None,
             error: None,
             suggest: Suggest::default(),
+            meter: Default::default(),
             mpv: None,
             child: None,
             #[cfg(test)]
@@ -261,6 +264,7 @@ impl Player {
             while let Ok(job) = rx.try_recv() {
                 job(self);
             }
+            self.count();
             if last_tick.elapsed() > Duration::from_secs(1) {
                 last_tick = Instant::now();
                 self.learn_duration();
@@ -279,6 +283,12 @@ impl Player {
                 *lock(s) = snap;
             }
         }
+    }
+
+    /// Duyulan süreyi istatistiklere yaz. Konum ilerlemiyorsa (bağlantı bekleniyor) ses de yoktur.
+    fn count(&mut self) {
+        let heard = self.is_playing() && self.pos_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+        self.meter.tick(self.items.get(self.index).map(String::as_str), self.token, heard, self.pos, self.dur);
     }
 
     /// Raflardan gelen şarkıların süresi bilinmiyor; mpv söyleyince kitaplığa yazılır.
