@@ -35,6 +35,10 @@ Güncelleme uygulamanın içinden gelir: **Ayarlar → Güncelleme**.
 
 Tek tık seçer, çift tık çalar. Şarkılar sürüklenerek sıralanır, listeye ya da sıraya bırakılır.
 
+## İstatistikler
+
+Bilgisayarda sol menüdeki **İstatistikler** sayfası ne kadar, neyi ve ne zaman dinlediğini gösterir (7 gün, 30 gün, 12 ay, tümü). Yalnız o bilgisayarda sayılır, hiçbir yere gönderilmez; sayım bu özelliğin geldiği sürümle başlar.
+
 ## Veriler
 
 | Sistem | Klasör |

@@ -1,7 +1,7 @@
 //! İstatistikler sayfası: ne kadar, neyi, ne zaman dinledin. Sayımı crate::stats yapar.
 
 use super::*;
-use crate::stats::{self, DAYS, Range, Stats, Top};
+use crate::stats::{self, DAYS, Range, SHORT_DAYS, Stats, Top};
 use gpui::Div;
 use gpui_component::tooltip::Tooltip;
 
@@ -92,7 +92,7 @@ impl Ui {
                     cx.notify();
                 }))
         });
-        let top = div().flex().items_center().child(slashed("İstatistikler", 1.5, 1.2).flex_1()).child(div().flex().border_1().border_color(rgb(LINE2)).children(tabs));
+        let top = div().flex().flex_wrap().items_center().justify_between().gap(rems(0.8)).child(slashed("İstatistikler", 1.5, 1.2).flex_none()).child(div().flex().flex_none().border_1().border_color(rgb(LINE2)).children(tabs));
         let wide = self.width(window) > 62.;
         let body = match self.stats.shown.clone() {
             None => vec![],
@@ -118,7 +118,7 @@ impl Ui {
             .flex()
             .flex_wrap()
             .gap(rems(1.))
-            .child(tile("DİNLEME", s.plays.to_string(), "en az 30 saniye ya da yarısı".into()))
+            .child(tile("DİNLEME", s.plays.to_string(), "en az 30 sn duyulan".into()))
             .child(tile("ŞARKI", s.songs.to_string(), format!("{} yeni", s.fresh)))
             .child(tile("SANATÇI", s.artists.to_string(), String::new()))
             .child(tile("GÜN SERİSİ", s.streak.0.to_string(), format!("en uzun: {}", s.streak.1)));
@@ -270,7 +270,7 @@ fn heatmap(s: &Stats) -> Div {
             let shade = if ms == 0 { rgb(0x181818) } else { alpha(RED, 0.2 + 0.8 * ms as f32 / most as f32) };
             tip(div().id(("stats-hour", d * 24 + h)).flex_1().h(rems(1.25)).bg(shade), format!("{} {h:02}.00: {}", DAYS[d], span(ms)))
         });
-        div().flex().items_center().gap(px(2.)).mb(px(2.)).child(name().child(DAYS[d].chars().take(3).collect::<String>())).children(cells.collect::<Vec<_>>())
+        div().flex().items_center().gap(px(2.)).mb(px(2.)).child(name().child(SHORT_DAYS[d])).children(cells.collect::<Vec<_>>())
     });
     let hours = (0..24).map(|h| div().flex_1().min_w_0().whitespace_nowrap().fs(0.62, 1.2).fg(TEXT3).when(h % 6 == 0, |d| d.child(format!("{h:02}"))));
     panel()

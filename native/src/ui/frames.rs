@@ -131,6 +131,11 @@ fn frames_speed() {
     s.run("ayarlar", 30, |u, _, cx| u.open_settings(None, cx));
     s.run("ana-sayfa-2", 30, |u, _, cx| u.go_top(Tab::Home, cx));
     s.run("istatistik", 30, |u, _, cx| u.go_top(Tab::Stats, cx));
+    s.run("istatistik-alt", 30, |u, _, cx| {
+        u.toggle_dock(Dock::Queue, cx);
+        u.scroll("stats").set_offset(point(px(0.), px(-9000.)));
+    });
+    s.run("panel-geri", 30, |u, _, cx| u.toggle_dock(Dock::Queue, cx));
     s.run("cal-sayfasi", 30, |u, _, cx| u.open_player(cx));
     s.run("cal-kapan", 30, |u, _, cx| u.open_player(cx));
     s.run("panel-kapan", 30, |u, _, cx| u.toggle_dock(Dock::Queue, cx));

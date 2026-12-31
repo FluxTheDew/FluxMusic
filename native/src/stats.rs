@@ -190,6 +190,8 @@ pub struct Stats {
 
 pub const MONTHS: [&str; 12] = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
 pub const DAYS: [&str; 7] = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
+/// İlk üç harf yetmez: Pazar ile Pazartesi, Cuma ile Cumartesi karışır.
+pub const SHORT_DAYS: [&str; 7] = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
 
 pub fn load(range: Range) -> Res<Stats> {
     let rows = with(|c| {
@@ -318,7 +320,7 @@ fn bars(now: &[&Play], range: Range, first: i64, today: i64) -> Vec<Bar> {
         }
     }
     let name = |k: i64| match by {
-        'd' if range == Range::Week => (DAYS[(k + 3).rem_euclid(7) as usize].chars().take(3).collect(), long_date(k)),
+        'd' if range == Range::Week => (SHORT_DAYS[(k + 3).rem_euclid(7) as usize].into(), long_date(k)),
         'd' => (date_of(k).2.to_string(), long_date(k)),
         'm' => {
             let m = MONTHS[k.rem_euclid(12) as usize];
