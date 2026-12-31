@@ -136,7 +136,7 @@ impl Ui {
             .flex()
             .items_center()
             .gap(rems(1.))
-            .child(div().flex_1().fs(0.72, 1.5).fg(TEXT3).child("Yalnız bu bilgisayarda, Flux Music'te çaldıklarından sayılır; hiçbir yere gönderilmez."))
+            .child(div().flex_1().min_w_0().fs(0.72, 1.5).fg(TEXT3).child("Yalnız bu bilgisayarda, Flux Music'te çaldıklarından sayılır; hiçbir yere gönderilmez."))
             .child(btn("stats-clear", "GEÇMİŞİ SİL", Btn::Danger).on_click(cx.listener(|u, _, _, cx| {
                 let run = act(|u, _, cx| match stats::clear() {
                     Ok(()) => {
