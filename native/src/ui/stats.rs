@@ -92,7 +92,7 @@ impl Ui {
                     cx.notify();
                 }))
         });
-        let top = div().flex().items_center().child(slashed("İstatistikler", 1.5, 1.2).flex_1()).child(div().flex().border_1().border_color(rgb(LINE2)).children(tabs));
+        let top = div().flex().flex_wrap().items_center().justify_between().gap(rems(0.8)).child(slashed("İstatistikler", 1.5, 1.2).flex_none()).child(div().flex().flex_none().border_1().border_color(rgb(LINE2)).children(tabs));
         let wide = self.width(window) > 62.;
         let body = match self.stats.shown.clone() {
             None => vec![],

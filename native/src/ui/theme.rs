@@ -250,7 +250,7 @@ pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool
 
 /// Boş liste yazısı ve yanıp sönen imleç.
 pub fn empty_box(text: impl Into<SharedString>) -> Div {
-    div().w_full().flex().justify_center().px(rems(1.)).py(rems(2.2)).fs(0.85, 1.6).fg(TEXT3).child(text.into()).child(super::anim::cursor())
+    div().w_full().flex().justify_center().px(rems(1.)).py(rems(2.2)).fs(0.85, 1.6).fg(TEXT3).child(div().min_w_0().child(text.into())).child(super::anim::cursor())
 }
 
 /// "♪ 12 şarkı" gibi küçük bölüm yazısı.
