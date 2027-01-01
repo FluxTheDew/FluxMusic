@@ -92,6 +92,7 @@ class CoreTest {
     fun statsCountOnlyHeardTime() {
         val dir = createTempDirectory("fmstats").toFile()
         Platform.dataDir = dir
+        Prefs.init()
         Library.init(dir)
         Stats.init(dir)
         var clock = 1000L
