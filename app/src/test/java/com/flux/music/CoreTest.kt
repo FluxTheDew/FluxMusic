@@ -94,7 +94,7 @@ class CoreTest {
         Platform.dataDir = dir
         Prefs.init()
         Library.init(dir)
-        Stats.init(dir)
+        Stats.init(dir, "ben")
         var clock = 1000L
         fun second(turn: Int, playing: Boolean, pos: Long, gone: Long = 1000) { clock += gone; Stats.tick("x:1", turn, playing, pos, 100_000, clock) }
         for (i in 0 until 41) second(1, i % 2 == 0, i * 500L)
@@ -105,9 +105,33 @@ class CoreTest {
         assertEquals(listOf(22_000L, 0L, 1L), listOf("ms", "plays", "songs").map(s::getLong))
         // Uygulama öldürülürse yarım kalan dinleme sonraki açılışta yerine konur.
         for (i in 0 until 12) second(4, true, i * 1000L)
-        Stats.init(dir)
-        assertEquals(2, File(dir, "plays.jsonl").readLines().size)
+        Stats.init(dir, "ben")
+        assertEquals(listOf(22_000L, 10_000L), Stats.rowsAfter(emptyMap()).sortedBy { it.rev }.map { it.ms / 1000 * 1000 }.let { listOf(it[0], it[1]) })
         Stats.clear()
         assertEquals(true, Stats.load("all").getBoolean("empty"))
+    }
+
+    @Test
+    fun mergingTwiceOrOutOfDateChangesNothing() {
+        val dir = createTempDirectory("fmmerge").toFile()
+        Platform.dataDir = dir
+        Prefs.init()
+        Library.init(dir)
+        Stats.init(dir, "ben")
+        fun row(rev: Long, at: Long, ms: Long) = Stats.Row("öteki", rev, at, ms, true, "x:1", "ş", "a")
+        fun got() = Stats.rowsAfter(emptyMap()).sortedBy { it.at }.map { it.at to it.ms }
+        // Bilgisayardaki testle (stats.rs) aynı adımlar.
+        assertEquals(true, Stats.merge(listOf(row(1, 1000, 30_000), row(2, 2000, 5_000), row(3, 1000, 90_000))))
+        assertEquals(false, Stats.merge(listOf(row(1, 1000, 30_000), row(3, 1000, 1))))
+        assertEquals(listOf(1000L to 90_000L, 2000L to 5_000L), got())
+        assertEquals(listOf(true, false), listOf(Stats.clearUntil(1500), Stats.clearUntil(1500)))
+        assertEquals(true, Stats.merge(listOf(row(4, 1200, 7_000), row(5, 3000, 8_000), row(6, -5, 1))))
+        val want = listOf(2000L to 5_000L, 3000L to 8_000L)
+        assertEquals(want, got())
+        // Yarım satırla kapanmış dosya ve yeniden açılış.
+        File(dir, "plays.jsonl").appendText("{\"dev\":\"ya")
+        Stats.init(dir, "ben")
+        assertEquals(want to 5L, got() to Stats.have()["öteki"])
+        assertEquals(1500L, Stats.cleared)
     }
 }

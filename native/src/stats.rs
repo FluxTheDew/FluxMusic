@@ -1,11 +1,15 @@
-//! Dinleme istatistikleri: neyi, ne zaman, ne kadar dinledin. Yalnız bu bilgisayarda sayılır (stats.db),
-//! hiçbir yere gönderilmez. Süre çalarken gerçekten duyulan süredir; duraklatma ve bekleme sayılmaz.
+//! Dinleme istatistikleri: neyi, ne zaman, ne kadar dinledin (stats.db). Yalnız eşleştirdiğin cihazlara
+//! gider (sync.rs). Süre çalarken gerçekten duyulan süredir; duraklatma ve bekleme sayılmaz.
+//! Hesap kuralları telefondakiyle aynı (Stats.kt); birini değiştirince ötekini de değiştir.
+//!
+//! Her dinlemeyi onu sayan cihaz (`dev`) yazar ve her değişiklikte sıradaki `rev`'i verir. Öteki cihaz
+//! "sendekinin sonuncusu şu" der, sonrası gönderilir; aynı kayıt iki kez gelse de sonuç değişmez.
 
 use crate::os;
 use crate::store::{Res, dir, lock, log, now_ms, song};
 use rusqlite::{Connection, params};
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -15,33 +19,166 @@ const LEAST: i64 = 5_000;
 const PLAYED: i64 = 30_000;
 
 static DB: Mutex<Option<Connection>> = Mutex::new(None);
-static REV: AtomicU64 = AtomicU64::new(1);
 
-/// Yeni dinleme yazıldıkça artar.
-pub fn rev() -> u64 {
-    REV.load(Relaxed)
+/// Cihaz → ondan alınan son `rev`.
+pub type Have = BTreeMap<String, i64>;
+
+/// Cihazlar arasında giden kayıt.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Row {
+    pub dev: String,
+    pub rev: i64,
+    pub at: i64,
+    pub ms: i64,
+    pub counted: bool,
+    pub song: String,
+    pub title: String,
+    pub artist: String,
 }
 
-fn with<T>(f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Res<T> {
+pub fn with<T>(f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Res<T> {
     let mut db = lock(&DB);
     if db.is_none() {
         let c = Connection::open(dir().join("stats.db")).map_err(|e| e.to_string())?;
-        c.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
-             CREATE TABLE IF NOT EXISTS plays(id INTEGER PRIMARY KEY, song TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL,
-               at INTEGER NOT NULL, ms INTEGER NOT NULL, counted INTEGER NOT NULL);",
-        )
-        .map_err(|e| e.to_string())?;
+        prepare(&c).map_err(|e| e.to_string())?;
         *db = Some(c);
     }
     f(db.as_ref().ok_or("istatistik dosyası açılamadı")?).map_err(|e| e.to_string())
 }
 
-/// Bütün geçmişi sil.
+fn prepare(c: &Connection) -> rusqlite::Result<()> {
+    c.busy_timeout(Duration::from_secs(5))?; // eşitleme süreci de yazıyor
+    c.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+         BEGIN IMMEDIATE;
+         CREATE TABLE IF NOT EXISTS plays(id INTEGER PRIMARY KEY, song TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL,
+           at INTEGER NOT NULL, ms INTEGER NOT NULL, counted INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value);
+         INSERT OR IGNORE INTO meta VALUES('dev', lower(hex(randomblob(8)))), ('cleared', 0);
+         CREATE TABLE IF NOT EXISTS seen(dev TEXT PRIMARY KEY, rev INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS peers(id TEXT PRIMARY KEY, name TEXT NOT NULL, key BLOB NOT NULL, addr TEXT NOT NULL,
+           at INTEGER NOT NULL DEFAULT 0, live INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT '');
+         CREATE TABLE IF NOT EXISTS near(id TEXT PRIMARY KEY, name TEXT NOT NULL, addr TEXT NOT NULL, at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS pair(one INTEGER PRIMARY KEY CHECK(one = 1), id TEXT NOT NULL, name TEXT NOT NULL, code TEXT NOT NULL, state TEXT NOT NULL);",
+    )?;
+    // v0.1.38'in dosyasında kayıtların cihazı yoktu.
+    if c.prepare("SELECT dev FROM plays").is_err() {
+        c.execute_batch(
+            "ALTER TABLE plays ADD COLUMN dev TEXT NOT NULL DEFAULT '';
+             ALTER TABLE plays ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE plays ADD COLUMN dirty INTEGER NOT NULL DEFAULT 0;
+             DELETE FROM plays WHERE id NOT IN (SELECT max(id) FROM plays GROUP BY at);
+             UPDATE plays SET dev = (SELECT value FROM meta WHERE key = 'dev'), rev = id;
+             INSERT INTO seen SELECT dev, max(rev) FROM plays GROUP BY dev;
+             CREATE UNIQUE INDEX plays_key ON plays(dev, at);
+             CREATE INDEX plays_rev ON plays(dev, rev);",
+        )?;
+    }
+    c.execute_batch("COMMIT")
+}
+
+/// Bu cihazın kimliği.
+pub fn device() -> Res<String> {
+    with(|c| c.query_row("SELECT value FROM meta WHERE key = 'dev'", [], |r| r.get(0)))
+}
+
+/// Geçmişin silindiği an; öncesindeki dinlemeler hiçbir cihazda sayılmaz.
+pub fn cleared() -> Res<i64> {
+    with(cleared_in)
+}
+
+fn cleared_in(c: &Connection) -> rusqlite::Result<i64> {
+    c.query_row("SELECT value FROM meta WHERE key = 'cleared'", [], |r| r.get(0))
+}
+
+/// Bütün geçmişi sil; eşleşen cihazlarda da silinir.
 pub fn clear() -> Res<()> {
-    with(|c| c.execute("DELETE FROM plays", []))?;
-    REV.fetch_add(1, Relaxed);
-    Ok(())
+    clear_until(now_ms()).map(drop)
+}
+
+/// Yeni bir silme ise true.
+pub fn clear_until(at: i64) -> Res<bool> {
+    // Saati ileri kalmış bir cihaz gelecekteki dinlemeleri de yutmasın.
+    let at = at.min(now_ms() + 86_400_000);
+    with(|c| {
+        let t = c.unchecked_transaction()?;
+        let new = at > cleared_in(&t)?;
+        if new {
+            t.execute("UPDATE meta SET value = ?1 WHERE key = 'cleared'", [at])?;
+            t.execute("DELETE FROM plays WHERE at <= ?1", [at])?;
+        }
+        t.commit()?;
+        Ok(new)
+    })
+}
+
+pub fn have() -> Res<Have> {
+    with(|c| c.prepare("SELECT dev, rev FROM seen")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+}
+
+/// Karşıdakinde olmayan kayıtlar, en çok `max`; her cihazınki eskiden yeniye.
+pub fn rows_after(theirs: &Have, max: usize) -> Res<Vec<Row>> {
+    let devs = have()?;
+    with(|c| {
+        let mut out = vec![];
+        let mut st = c.prepare("SELECT dev, rev, at, ms, counted, song, title, artist FROM plays WHERE dev = ?1 AND rev > ?2 ORDER BY rev LIMIT ?3")?;
+        for (d, last) in &devs {
+            let from = theirs.get(d).copied().unwrap_or(0);
+            if *last > from && out.len() < max {
+                let rows = st.query_map(params![d, from, (max - out.len()) as i64], |r| {
+                    Ok(Row { dev: r.get(0)?, rev: r.get(1)?, at: r.get(2)?, ms: r.get(3)?, counted: r.get(4)?, song: r.get(5)?, title: r.get(6)?, artist: r.get(7)? })
+                })?;
+                for r in rows {
+                    out.push(r?);
+                }
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// Başka cihazdan gelenleri ekle; yeni bir şey varsa true.
+pub fn merge(rows: &[Row]) -> Res<bool> {
+    with(|c| {
+        let t = c.unchecked_transaction()?;
+        let cleared = cleared_in(&t)?;
+        let mut new = false;
+        for r in rows.iter().filter(|r| !r.dev.is_empty() && r.at > 0 && (0..=86_400_000).contains(&r.ms)) {
+            let seen: i64 = t.query_row("SELECT max(rev) FROM seen WHERE dev = ?1", [&r.dev], |x| x.get(0)).unwrap_or(0);
+            if r.rev <= seen {
+                continue;
+            }
+            new = true;
+            t.execute("INSERT OR REPLACE INTO seen VALUES (?1, ?2)", params![r.dev, r.rev])?;
+            if r.at > cleared {
+                t.execute(
+                    "INSERT OR REPLACE INTO plays(song, title, artist, at, ms, counted, dev, rev) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![r.song, r.title, r.artist, r.at, r.ms, r.counted, r.dev, r.rev],
+                )?;
+            }
+        }
+        t.commit()?;
+        Ok(new)
+    })
+}
+
+/// Kaydı diğer cihazlara gidecek hâle getir.
+fn publish(c: &Connection, row: i64) -> rusqlite::Result<()> {
+    let t = c.unchecked_transaction()?;
+    t.execute("INSERT INTO seen SELECT value, 1 FROM meta WHERE key = 'dev' ON CONFLICT(dev) DO UPDATE SET rev = rev + 1", [])?;
+    t.execute("UPDATE plays SET dirty = 0, rev = (SELECT rev FROM seen WHERE seen.dev = plays.dev) WHERE id = ?1", [row])?;
+    t.commit()
+}
+
+/// Uygulama öldürüldüyse yarım kalan dinlemeyi tamamla.
+pub fn recover() {
+    let r = with(|c| {
+        let ids: Vec<i64> = c.prepare("SELECT id FROM plays WHERE dirty = 1 ORDER BY id")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        ids.into_iter().try_for_each(|i| publish(c, i))
+    });
+    if let Err(e) = r {
+        log("ERR", format!("istatistikler okunamadı: {e}"));
+    }
 }
 
 // --- sayaç -------------------------------------------------------------------------------------------
@@ -61,6 +198,7 @@ struct Open {
     dur: i64,
     row: Option<i64>,
     saved: i64,
+    counted: bool,
 }
 
 impl Meter {
@@ -82,42 +220,44 @@ impl Meter {
             }
         }
         let Some(id) = id.filter(|_| playing) else { return };
-        let o = self.cur.get_or_insert_with(|| Open { song: id.into(), turn, at: now_ms(), ms: 0, dur, row: None, saved: 0 });
+        let o = self.cur.get_or_insert_with(|| Open { song: id.into(), turn, at: now_ms(), ms: 0, dur, row: None, saved: 0, counted: false });
         // Bilgisayar uyuduysa aradaki süre dinlenmedi.
         o.ms += gone.as_millis().min(1000) as i64;
         o.dur = dur;
         if o.ms >= LEAST && (o.row.is_none() || o.ms - o.saved >= 10_000) {
-            o.save();
+            o.save(false);
         }
     }
 
     /// Süren dinlemeyi kapat.
     pub fn finish(&mut self) {
         if let Some(mut o) = self.cur.take().filter(|o| o.ms >= LEAST) {
-            o.save();
-            REV.fetch_add(1, Relaxed);
+            o.save(true);
         }
     }
 }
 
 impl Open {
-    fn save(&mut self) {
+    /// Diğer cihazlara dinleme sayılınca ve bitince gider; aradaki süre yalnız buraya yazılır.
+    fn save(&mut self, done: bool) {
         let counted = self.ms >= PLAYED || self.dur > 0 && self.ms * 2 >= self.dur;
+        let send = done || counted != self.counted;
+        self.counted = counted;
         self.saved = self.ms;
         let r = match self.row {
-            Some(r) => with(|c| c.execute("UPDATE plays SET ms = ?1, counted = ?2 WHERE id = ?3", params![self.ms, counted, r])).map(|_| r),
+            Some(r) => with(|c| c.execute("UPDATE plays SET ms = ?1, counted = ?2, dirty = 1 WHERE id = ?3", params![self.ms, counted, r])).map(|_| r),
             None => {
                 let s = song(&self.song).unwrap_or_default();
                 with(|c| {
                     c.execute(
-                        "INSERT INTO plays(song, title, artist, at, ms, counted) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        "INSERT INTO plays(song, title, artist, at, ms, counted, dev, dirty) SELECT ?1, ?2, ?3, ?4, ?5, ?6, value, 1 FROM meta WHERE key = 'dev'",
                         params![self.song, s.title, s.artist, self.at, self.ms, counted],
                     )?;
                     Ok(c.last_insert_rowid())
                 })
             }
         };
-        match r {
+        match r.and_then(|r| if send { with(|c| publish(c, r)).map(|()| r) } else { Ok(r) }) {
             Ok(r) => self.row = Some(r),
             Err(e) => log("ERR", format!("istatistik yazılamadı: {e}")),
         }
@@ -167,6 +307,8 @@ pub struct Bar {
 #[derive(Clone, Debug, Default)]
 pub struct Stats {
     pub range: Range,
+    /// Hangi kayıtlardan hesaplandı; yeni kayıt ya da silme değiştirir.
+    pub rev: i64,
     /// Hiç kayıt yok.
     pub empty: bool,
     /// İlk dinlemenin günü, ör. "3 Ocak 2027".
@@ -193,7 +335,12 @@ pub const DAYS: [&str; 7] = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "C
 /// İlk üç harf yetmez: Pazar ile Pazartesi, Cuma ile Cumartesi karışır.
 pub const SHORT_DAYS: [&str; 7] = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
 
-pub fn load(range: Range) -> Res<Stats> {
+/// `known`: ekrandaki sayfanın sürümü; değişen yoksa None.
+pub fn load(range: Range, known: Option<i64>) -> Res<Option<Stats>> {
+    let rev = with(|c| c.query_row("SELECT (SELECT coalesce(sum(rev), 0) FROM seen) + value FROM meta WHERE key = 'cleared'", [], |r| r.get(0)))?;
+    if known == Some(rev) {
+        return Ok(None);
+    }
     let rows = with(|c| {
         let mut st = c.prepare("SELECT song, title, artist, at, ms, counted FROM plays ORDER BY at")?;
         let rows = st.query_map([], |r| {
@@ -203,7 +350,7 @@ pub fn load(range: Range) -> Res<Stats> {
         rows.collect::<rusqlite::Result<Vec<_>>>()
     })?;
     let t = os::local_time(now_ms());
-    Ok(shape(&rows, range, day_of(t.year.into(), t.month.into(), t.day.into())))
+    Ok(Some(Stats { rev, ..shape(&rows, range, day_of(t.year.into(), t.month.into(), t.day.into())) }))
 }
 
 fn shape(all: &[Play], range: Range, today: i64) -> Stats {
@@ -236,6 +383,7 @@ fn shape(all: &[Play], range: Range, today: i64) -> Stats {
     let artists = artists(&songs);
     Stats {
         range,
+        rev: 0,
         empty: all.is_empty(),
         since: first.map_or_else(String::new, long_date),
         ms: now.iter().map(|p| p.ms).sum(),
@@ -366,7 +514,7 @@ pub fn pretend(rows: &[(String, i64, i64)]) {
     with(|c| {
         for (id, at, ms) in rows {
             let s = song(id).unwrap_or_default();
-            c.execute("INSERT INTO plays(song, title, artist, at, ms, counted) VALUES (?1, ?2, ?3, ?4, ?5, 1)", params![id, s.title, s.artist, at, ms])?;
+            c.execute("INSERT OR IGNORE INTO plays(song, title, artist, at, ms, counted) VALUES (?1, ?2, ?3, ?4, ?5, 1)", params![id, s.title, s.artist, at, ms])?;
         }
         Ok(())
     })
@@ -431,5 +579,24 @@ mod tests {
         m.finish();
         let rows = with(|c| c.prepare("SELECT ms, counted FROM plays WHERE song = 'x:sayac'")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<(i64, bool)>>>());
         assert_eq!(rows.unwrap(), [(21_000, false)]);
+        // Bitince diğer cihazlara gidecek kayıt olur.
+        let me = device().unwrap();
+        let sent = rows_after(&Have::new(), 9999).unwrap();
+        assert!(sent.iter().any(|r| r.dev == me && r.song == "x:sayac" && r.ms == 21_000 && r.rev > 0));
+        assert!(rows_after(&have().unwrap(), 9999).unwrap().is_empty());
+    }
+
+    #[test]
+    fn merging_twice_or_out_of_date_changes_nothing() {
+        let row = |rev, at, ms| Row { dev: "öteki".into(), rev, at, ms, counted: true, song: "x:birlesim".into(), title: "t".into(), artist: "a".into() };
+        let got = || with(|c| c.prepare("SELECT at, ms FROM plays WHERE dev = 'öteki' ORDER BY at")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<(i64, i64)>>>()).unwrap();
+        assert!(merge(&[row(1, 1000, 30_000), row(2, 2000, 5_000), row(3, 1000, 90_000)]).unwrap());
+        assert!(!merge(&[row(1, 1000, 30_000), row(3, 1000, 1)]).unwrap());
+        assert_eq!(got(), [(1000, 90_000), (2000, 5_000)]);
+        // Silme öncekileri götürür, geç gelen eski kayıt geri dönmez; sonrakiler sayılır.
+        assert!(clear_until(1500).unwrap() && !clear_until(1500).unwrap());
+        assert!(merge(&[row(4, 1200, 7_000), row(5, 3000, 8_000), row(6, -5, 1)]).unwrap());
+        assert_eq!(got(), [(2000, 5_000), (3000, 8_000)]);
+        assert_eq!(have().unwrap()["öteki"], 5);
     }
 }

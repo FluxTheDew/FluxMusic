@@ -11,6 +11,7 @@ gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 gpui-component = "1.1.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 regex = "1"
+ring = "0.17"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

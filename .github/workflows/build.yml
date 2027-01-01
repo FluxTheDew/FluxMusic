@@ -84,7 +84,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake pkg-config libxkbcommon-x11-dev libwayland-dev libfontconfig-dev \
-            xvfb xdotool dbus mpv imagemagick mesa-vulkan-drivers
+            sqlite3 xvfb xdotool dbus mpv imagemagick mesa-vulkan-drivers
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -101,6 +101,18 @@ jobs:
       - name: Aç (Linux)
         if: matrix.name == 'linux'
         run: ./native/smoke.sh 2>&1 | tee build.log
+
+      # Telefonun eşitleme kodu, az önce derlenen bilgisayar uygulamasıyla konuşuyor mu?
+      - uses: actions/setup-java@v4
+        if: matrix.name == 'linux'
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Telefon ile bilgisayar
+        if: matrix.name == 'linux'
+        run: |
+          set -o pipefail
+          FLUX_NATIVE="$PWD/native/target/release/flux-music" timeout 900 ./gradlew --no-daemon testDebugUnitTest --tests '*SyncTest' -i 2>&1 | tee build.log | grep -v '^Transforming\|^Caching\|^Build cache' | tail -60
 
       - name: Paket (Windows)
         if: matrix.name == 'windows'

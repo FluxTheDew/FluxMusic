@@ -39,6 +39,11 @@ object AndroidPlatform {
                         it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
             } == true
         }
+        Platform.lan = {
+            caps(app)?.let { it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) } == true
+        }
+        Platform.deviceName = android.provider.Settings.Global.getString(app.contentResolver, "device_name")?.takeIf { it.isNotBlank() } ?: Build.MODEL
+        Platform.onPeers = { SyncService.update(app) }
         // Eski sürümlerle aynı SharedPreferences adları: telefondaki hesap ve ayarlar yerinde kalır.
         Platform.store = { name -> PrefsStore(app.getSharedPreferences(name, Context.MODE_PRIVATE)) }
         Platform.onLogout = {

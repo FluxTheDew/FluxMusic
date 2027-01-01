@@ -24,6 +24,12 @@ object Platform {
     var onLogout: () -> Unit = {}
     /** YouTube oturum çerezini tarayıcıdan sessizce tazele (yeni çerez ya da null). Masaüstü doldurur. */
     var freshYtCookie: (() -> String?)? = null
+    /** Yerel ağa bağlı mı (Wi-Fi, kablo)? */
+    var lan: () -> Boolean = { true }
+    /** Eşleşen cihazlar değişti (Android: arka plan servisi). */
+    var onPeers: () -> Unit = {}
+    /** Eşitlemede öteki cihazda görünecek ad. */
+    var deviceName: String = "Telefon"
     /** İndirme başladı (Android: ön plan servisi). */
     var onDownloadsActive: () -> Unit = {}
     /** HLS akışını dosyaya indir (masaüstü: ffmpeg, Android: [Hls] + MP4'e çevirme). Yoksa HLS-only parçalar indirilemez. */

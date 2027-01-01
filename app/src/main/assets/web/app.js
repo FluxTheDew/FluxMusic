@@ -453,8 +453,18 @@
   });
 
   let setPage = null;
+  /** Kitaplıktan doğrudan açılan alt sayfa: geri, ayarlar listesine değil kitaplığa döner. */
+  let setDirect = false;
+  function openStats() {
+    if (settingsOpen && setPage === "stats") return;
+    openSettings();
+    setDirect = true;
+    openSub("stats");
+  }
+  $("#lib-stats").addEventListener("click", openStats);
   function openSettings() {
     settingsOpen = true;
+    setDirect = false;
     showOver($("#settings"));
     showSetMenu(false);
     renderPrefs(); renderDownloads(); renderStats(); renderAccount(); renderAnim();
@@ -468,7 +478,7 @@
   function openSub(k) {
     setPage = k;
     const t = $('#set-menu [data-open="' + k + '"] b');
-    $("#settings-title").textContent = t ? (t.closest("button").dataset.title || t.textContent.toLocaleUpperCase("tr")) : "AYARLAR";
+    $("#settings-title").textContent = t ? (t.closest("button").dataset.title || t.textContent.toLocaleUpperCase("tr")) : k === "stats" ? "İSTATİSTİKLER" : "AYARLAR";
     $("#set-menu").hidden = true;
     $$("#settings .sp").forEach((p) => { p.hidden = p.dataset.sp !== k; });
     const p = $('#settings .sp[data-sp="' + k + '"]');
@@ -480,7 +490,7 @@
     if (k === "acct") { renderAccount(); renderSc(); }
     if (k === "anim") renderAnim();
     if (k === "discord") pollDiscord();
-    if (k === "stats") renderListening();
+    if (k === "stats") { renderListening(); renderSync(); }
   }
   function showSetMenu(animate) {
     setPage = null;
@@ -496,7 +506,7 @@
     if (t) openSub(t.dataset.open);
   });
   $("#player-close").addEventListener("click", () => closePlayer());
-  $("#settings-close").addEventListener("click", () => { if (setPage) showSetMenu(true); else closeSettings(); });
+  $("#settings-close").addEventListener("click", () => { if (setPage && !setDirect) showSetMenu(true); else closeSettings(); });
   $("#gear").addEventListener("click", openSettings);
 
   // Çaları aşağı çekerek kapat (sayfa en üstteyken); sayfa kaymışsa elle kaydır.
@@ -559,7 +569,7 @@
     if (!$("#sheet").hidden) { closeSheet(); return true; }
     if (playerOpen && qOpen) { openQ(false); return true; }
     if (playerOpen) { closePlayer(); return true; }
-    if (settingsOpen && setPage) { showSetMenu(true); return true; }
+    if (settingsOpen && setPage && !setDirect) { showSetMenu(true); return true; }
     if (settingsOpen) { closeSettings(); return true; }
     if (tab !== "home") { go("home"); return true; }
     return false;
@@ -2231,7 +2241,7 @@
   const DAYS = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
   const SHORT_DAYS = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
   const PARTS = [["Gece", 0, 6, "Gece kuşu"], ["Sabah", 6, 12, "Erkenci"], ["Öğleden sonra", 12, 18, "Gündüz dinleyicisi"], ["Akşam", 18, 24, "Akşam dinleyicisi"]];
-  const ls = { range: "month", songs: [], artists: [] };
+  const ls = { range: "month", songs: [], artists: [], rev: -1, sync: "" };
   /** 5400000 → "1 sa 30 dk" */
   function span(ms) {
     const all = Math.floor(ms / 60000), h = Math.floor(all / 60), m = all % 60;
@@ -2245,13 +2255,60 @@
   function renderListening() {
     const range = ls.range;
     $$("#ls-range button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.r === range)));
-    call("listening", range).then((s) => { if (ls.range === range) $("#ls-body").innerHTML = listeningHtml(s, range); })
+    call("listening", range).then((s) => { if (ls.range === range) { ls.rev = s.rev; $("#ls-body").innerHTML = listeningHtml(s, range); } })
       .catch((e) => toast("istatistikler okunamadı: " + e.message, true));
   }
+  /** Başka cihazda dinlenmiş, bu kitaplıkta olmayan şarkı. */
+  const afar = (t) => ({ id: t.song, title: t.title, artist: t.artist, thumb: t.song.startsWith("yt:") ? "https://i.ytimg.com/vi/" + encodeURIComponent(t.song.slice(3)) + "/mqdefault.jpg" : "" });
+  /** Yarım saniyede bir: eşleştirme isteği geldi mi, kayıtlar değişti mi? */
+  function syncTick() {
+    const s = S.sync;
+    if (!s) return;
+    const code = s.pair && s.pair.state === "code" ? s.pair.code : "";
+    if (code && code !== ls.code) { closePlayer(); closeSheetAll(); openStats(); }
+    ls.code = code;
+    if (!settingsOpen || setPage !== "stats") return;
+    if (ls.rev !== -1 && S.strev !== ls.rev) { ls.rev = -1; renderListening(); }
+    renderSync();
+  }
+  function renderSync() {
+    const s = S.sync;
+    if (!s) return;
+    const el = $("#ls-sync"), p = s.pair;
+    const dev = (name, hint, btn) => '<div class="ls-dev"><div>' + esc(name) + "<small>" + esc(hint) + "</small></div>" + btn + "</div>";
+    const say = (t) => '<p class="ls-say">' + esc(t) + "</p>";
+    let h;
+    if (!s.signed) h = say("YouTube hesabına giriş yap: aynı hesaptaki ve aynı ağdaki cihazlarının istatistikleri birleşsin.");
+    else if (p && p.state === "code") h = say(p.name + " ile eşleşiyor. İki cihazda da bu kod mu yazıyor?") + '<div class="ls-code">' + esc(p.code.slice(0, 3) + " " + p.code.slice(3)) + "</div>" +
+      '<div class="row-btns"><button class="btn btn-solid" type="button" data-sy="yes">AYNI, EŞLEŞTİR</button><button class="btn" type="button" data-sy="no">FARKLI</button></div>';
+    else if (p && p.state === "wait") h = say(p.name + " cihazına bağlanılıyor…");
+    else if (p && p.state === "yes") h = say(p.name + " cihazının onayı bekleniyor…");
+    else if (p) h = say(p.state === "done" ? "✓ " + p.name + " eşleşti. Bundan sonra uygulama kapalıyken de eşitlenir." : p.name + " eşleşmedi: " + p.state) +
+      '<div class="row-btns" style="margin-top:.8rem"><button class="btn" type="button" data-sy="no">TAMAM</button></div>';
+    else h = (s.peers.length ? "" : say(s.near.length ? "Bir kez eşleştir; istatistikler iki cihazda da aynı olur." : "Öteki cihazında da Flux Music'i aç: aynı ağda ve aynı YouTube hesabındaysa burada görünür.")) +
+      s.peers.map((x) => dev(x.name, x.status || (x.live ? "● bağlı, anında eşitleniyor" : x.at ? "şu an ağda değil · son: " + ago(new Date(x.at).toISOString()) : "henüz bağlanmadı"),
+        '<button class="btn btn-ghost" type="button" data-sy="forget" data-id="' + esc(x.id) + '">KALDIR</button>')).join("") +
+      s.near.map((x) => dev(x.name, "aynı ağda, aynı hesapta", '<button class="btn btn-solid" type="button" data-sy="ask" data-id="' + esc(x.id) + '">EŞLEŞTİR</button>')).join("");
+    h = '<div class="panel"><div class="panel-head"><h2>CİHAZLAR</h2></div>' + h + "</div>";
+    if (h === ls.sync) return;
+    ls.sync = h;
+    el.innerHTML = h;
+    // Eşleştirilecek bir şey varken üstte, sonra altta.
+    el.classList.toggle("is-first", !!p || (!s.peers.length && s.near.length > 0));
+  }
+  $("#ls-sync").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-sy]");
+    if (!b) return;
+    const k = b.dataset.sy, id = b.dataset.id;
+    if (k === "ask") FM.syncAsk(id);
+    else if (k === "forget") { confirmDo("Bu cihazla eşitleme dursun mu? Şimdiye kadar birleşen istatistikler iki cihazda da kalır.", () => { FM.syncForget(id); setTimeout(poll, 120); }); return; }
+    else FM.syncAnswer(k === "yes");
+    setTimeout(poll, 120);
+  });
   function listeningHtml(s, range) {
-    ls.songs = s.topSongs.map((t) => t.lib || { id: t.song, title: t.title, artist: t.artist });
+    ls.songs = s.topSongs.map((t) => t.lib || afar(t));
     ls.artists = s.topArtists;
-    const note = '<p class="note">Yalnız bu telefonda, Flux Music\'te çaldıklarından sayılır; hiçbir yere gönderilmez.</p>';
+    const note = '<p class="note">Flux Music\'te çaldıklarından sayılır; yalnız eşleştirdiğin cihazlara gider.</p>';
     if (s.empty) return '<div class="empty-box">birkaç şarkı çal: neyi, ne zaman, ne kadar dinlediğin burada birikir</div>' + note;
     const panel = (title, body) => '<div class="panel"><div class="panel-head"><h2>' + title + "</h2></div>" + body + "</div>";
     const tile = (n, v, d) => '<div class="panel ls-tile"><span>' + n + "</span><b>" + v + "</b><small>" + d + "</small></div>";
@@ -2271,8 +2328,8 @@
           '<div title="' + esc(b.full + ": " + span(b.ms)) + '"><p><i class="' + (b.ms === most ? "top" : b.ms ? "" : "none") + '" style="height:' + (b.ms * 100) / most + '%"></i></p><span>' +
           (many && (s.bars.length - 1 - i) % 5 ? "" : esc(b.label)) + "</span></div>").join("") + "</div>");
       const rank = (k, t, row) => '<div class="ls-rank"><em>' + (k + 1) + "</em>" + row + "<span>" + t.plays + " kez<small>" + span(t.ms) + "</small></span></div>";
-      h += panel("EN ÇOK DİNLENEN ŞARKILAR", '<div id="ls-songs">' + s.topSongs.map((t, k) => rank(k, t, songRow(ls.songs[k], k, { sub: t.artist || "—" }))).join("") + "</div>");
-      h += panel("EN ÇOK DİNLENEN SANATÇILAR", s.topArtists.map((t, k) => rank(k, t, '<button class="row" type="button" data-artist="' + k + '">' + artHtml({ id: t.song }) +
+      h += panel("EN ÇOK DİNLENEN ŞARKILAR", '<div id="ls-songs">' + s.topSongs.map((t, k) => rank(k, t, songRow(ls.songs[k], k, { sub: t.artist || "—", remote: !t.lib }))).join("") + "</div>");
+      h += panel("EN ÇOK DİNLENEN SANATÇILAR", s.topArtists.map((t, k) => rank(k, t, '<button class="row" type="button" data-artist="' + k + '">' + (lib.some((x) => x.id === t.song) ? artHtml({ id: t.song }) : artHtml(afar(t), true)) +
         '<div class="t"><div class="nm">' + esc(t.title) + '</div><div class="ls-share"><i style="width:' + pct(t.ms, s.ms) + '%"></i></div></div></button>')).join(""));
       const at = (d, a, b) => sum(s.hours.slice(d * 24 + a, d * 24 + b));
       const week = [0, 1, 2, 3, 4, 5, 6];
@@ -2297,7 +2354,7 @@
     const a = e.target.closest("[data-artist]");
     if (a) openArtistByName(ls.artists[a.dataset.artist].title);
     if (e.target.closest("#ls-clear")) {
-      confirmDo("Bu telefonda sayılan bütün dinlemeler silinecek, istatistikler sıfırdan başlayacak. Kitaplığın ve listelerin değişmez.", () =>
+      confirmDo("Bütün dinleme geçmişi bu telefondan ve eşleşen cihazlardan silinecek, istatistikler sıfırdan başlayacak. Kitaplığın ve listelerin değişmez.", () =>
         call("clearListening").then(() => { renderListening(); toast("dinleme geçmişi silindi"); }).catch((x) => toast("silinemedi: " + x.message, true)));
     }
   });
@@ -2725,6 +2782,7 @@
     } else if (HAS_SC && settingsOpen && sc.loggedIn) {
       renderSc();
     }
+    syncTick();
     renderConn();
     renderNow();
     renderMini();
@@ -3716,6 +3774,7 @@
       state: () => JSON.stringify({
         ready: true, playing: st.playing, want: st.playing, state: 3, index: st.index, count: q.length,
         pos: st.pos, dur: (find(q[st.index]) || {}).dur * 1000 || 0, repeat: st.repeat, cur: find(q[st.index]) || null,
+        strev: 1, sync: window.MOCK_SYNC || { signed: true, peers: [], near: [{ id: "a", name: "masaüstü" }], pair: null },
         qrev: qr, lrev: lr, drev: 1, dlActive: 1, online: true,
         update: { phase: "latest", current: "0.1.dev", latest: "v0.1.dev", notes: "", progress: 0, error: null },
       }),
@@ -3778,12 +3837,13 @@
       syncAccount: (req) => setTimeout(() => window.FMcb(req, JSON.stringify({ ok: true, data: { lists: 4, songs: 212 } })), 1500),
       syncList: (req) => setTimeout(() => window.FMcb(req, JSON.stringify({ ok: true, data: { songs: 40 } })), 600),
       listening: (req, r) => setTimeout(() => window.FMcb(req, JSON.stringify({ ok: true, data: {
-        empty: false, since: "3 Ocak 2026", ms: 92e6, before: 80e6, plays: 412, songs: 96, fresh: 31, artists: 40, streak: 6, streakBest: 14,
+        rev: 1, empty: false, since: "3 Ocak 2026", ms: 92e6, before: 80e6, plays: 412, songs: 96, fresh: 31, artists: 40, streak: 6, streakBest: 14,
         bars: Array.from({ length: { week: 7, month: 30, year: 12, all: 4 }[r] }, (_, i) => ({ label: r === "all" ? String(2023 + i) : r === "year" ? "Oca" : String(i + 1), full: r === "all" ? String(2023 + i) : r === "year" ? "Ocak 2026" : i + 1 + " Ocak 2026", ms: (i * 37 % 11) * 6e5 })),
         topSongs: songs.slice(0, 10).map((x, i) => ({ song: x.id, title: x.title, artist: x.artist, plays: 40 - i * 3, ms: 9e6 - i * 7e5, lib: x })),
         topArtists: songs.slice(0, 10).map((x, i) => ({ song: x.id, title: x.artist, artist: "", plays: 90 - i * 8, ms: 3e7 - i * 28e5 })),
         hours: Array.from({ length: 168 }, (_, i) => (i % 24 > 17 ? (i * 7 % 13) * 2e5 : i % 24 > 8 ? (i % 5) * 1e5 : 0)),
       } })), 200),
+      syncAsk: () => {}, syncAnswer: () => {}, syncForget: () => {},
       clearListening: (req) => setTimeout(() => window.FMcb(req, JSON.stringify({ ok: true, data: true })), 100),
       setPref: () => {}, checkUpdate: () => {}, installUpdate: () => {}, restartApp: () => {},
       logs: () => "[]", clearLogs: () => {},

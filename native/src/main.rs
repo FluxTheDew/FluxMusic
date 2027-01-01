@@ -15,6 +15,7 @@ mod sc;
 mod stats;
 mod store;
 mod suggest;
+mod sync;
 mod ui;
 mod update;
 mod video;
@@ -23,12 +24,18 @@ mod yt;
 fn main() {
     os::init();
     store::catch_panics();
-    let mut args = std::env::args().skip(1);
-    let data = args.find(|a| a == "--data").and_then(|_| args.next()).map(Into::into);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let data = args.iter().position(|a| a == "--data").and_then(|i| args.get(i + 1)).map(Into::into);
+    // Penceresiz kopya: istatistikleri diğer cihazlarla eşitler, uygulama kapalıyken de sürer.
+    if args.iter().any(|a| a == "--sync") {
+        return sync::run(data);
+    }
     // Tek kopya çalışsın: iki kopya aynı kitaplık dosyasını ezer.
     let result = store::init(data).and_then(|()| store::single_instance()).and_then(|lock| player::start().map(|()| lock));
     match result {
         Ok(lock) => {
+            stats::recover();
+            sync::app_open();
             discord::start();
             update::start();
             ui::run();

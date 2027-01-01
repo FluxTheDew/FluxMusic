@@ -61,6 +61,7 @@ class MainActivity : Activity() {
     /** "Sıradaki" ile art arda eklenenler sırayla dursun diye sayaç. */
     private var nextAdds = 0
     private var pendingScan = -1
+    private var netLock: android.net.wifi.WifiManager.MulticastLock? = null
     private var pendingCover: String? = null
     private var pendingScLogin = -1
     private val noArt = Collections.synchronizedSet(HashSet<String>())
@@ -151,9 +152,20 @@ class MainActivity : Activity() {
             buildSnapshot()
         }, { main.post(it) })
         main.post(ticker)
+        // Ekran açıkken yakındaki cihazların duyuruları da duyulsun.
+        if (netLock == null) {
+            netLock = getSystemService(android.net.wifi.WifiManager::class.java)?.createMulticastLock("flux-sync")?.apply { setReferenceCounted(false) }
+        }
+        runCatching { netLock?.acquire() }
+        Sync.open = true
+        Sync.start()
+        SyncService.update(this)
     }
 
     override fun onStop() {
+        Sync.open = false
+        runCatching { netLock?.release() }
+        if (!Sync.paired()) Sync.stop()
         main.removeCallbacks(ticker)
         controller?.removeListener(playerListener)
         future?.let { MediaController.releaseFuture(it) }
@@ -321,6 +333,8 @@ class MainActivity : Activity() {
             .put("scSyncing", Sc.syncing)
             .put("srev", PlaybackService.instance?.suggestions?.rev ?: 0L)
             .put("syncing", YtAccount.syncing)
+            .put("strev", Stats.rev)
+            .put("sync", Sync.json())
             .put("update", JSONObject()
                 .put("phase", Updater.phase)
                 .put("current", Updater.current(this))
@@ -606,8 +620,11 @@ class MainActivity : Activity() {
             Stats.load(range).also { r ->
                 val top = r.getJSONArray("topSongs")
                 for (i in 0 until top.length()) top.getJSONObject(i).let { t -> Library.get(t.getString("song"))?.let { t.put("lib", it.uiJson()) } }
-            }
+            }.put("rev", Stats.rev)
         }
+        @JavascriptInterface fun syncAsk(id: String) = Sync.ask(id)
+        @JavascriptInterface fun syncAnswer(yes: Boolean) = Sync.answer(yes)
+        @JavascriptInterface fun syncForget(id: String) = Sync.forget(id)
         @JavascriptInterface fun clearListening(req: Int) = async(req) { Stats.clear(); true }
 
         // listeler

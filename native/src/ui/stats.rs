@@ -1,6 +1,7 @@
 //! İstatistikler sayfası: ne kadar, neyi, ne zaman dinledin. Sayımı crate::stats yapar.
 
 use super::*;
+use crate::sync;
 use crate::stats::{self, DAYS, Range, SHORT_DAYS, Stats, Top};
 use gpui::Div;
 use gpui_component::tooltip::Tooltip;
@@ -8,9 +9,10 @@ use gpui_component::tooltip::Tooltip;
 #[derive(Default)]
 pub struct Page {
     range: Range,
-    /// Hesaplanmış sayfa ve hangi kayıt sürümünden olduğu.
     shown: Option<Rc<Stats>>,
-    rev: u64,
+    /// Eşitleme bölümü.
+    sync: sync::View,
+    busy: bool,
 }
 
 const RANGES: [(Range, &str, &str, &str); 4] = [
@@ -57,20 +59,107 @@ fn fact(label: &'static str, value: String) -> Div {
 impl Ui {
     /// Yeni dinleme yazıldıysa ya da aralık değiştiyse arka planda yeniden say.
     pub fn load_stats(&mut self, cx: &mut Context<Self>) {
-        let (range, rev) = (self.stats.range, stats::rev());
-        if self.stats.rev == rev && self.stats.shown.as_ref().is_some_and(|s| s.range == range) {
-            return;
-        }
-        self.stats.rev = rev;
-        self.job(
-            move || stats::load(range),
-            move |u, r, cx| match r {
-                Ok(s) if u.stats.range == range => u.stats.shown = Some(Rc::new(s)),
-                Ok(_) => {}
-                Err(e) => u.warn(format!("istatistikler okunamadı: {e}"), cx),
+        let range = self.stats.range;
+        let known = self.stats.shown.as_ref().filter(|s| s.range == range).map(|s| s.rev);
+        self.poll(
+            move || stats::load(range, known),
+            move |u, r, cx| {
+                match r {
+                    Ok(Some(s)) if u.stats.range == range => u.stats.shown = Some(Rc::new(s)),
+                    Ok(_) => return false,
+                    Err(e) => u.warn(format!("istatistikler okunamadı: {e}"), cx),
+                }
+                true
             },
             cx,
         );
+        sync::ensure();
+        self.watch_sync(cx);
+    }
+
+    /// Başka cihaz eşleşmek istiyorsa haber ver; sayfa açıkken bölümü güncelle.
+    pub fn watch_sync(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.stats.busy, true) {
+            return;
+        }
+        self.poll(
+            sync::view,
+            |u, r, cx| {
+                u.stats.busy = false;
+                let Some(v) = r.ok().filter(|v| *v != u.stats.sync) else { return false };
+                let code = |v: &sync::View| v.pair.as_ref().is_some_and(|p| p.state == "code");
+                if code(&v) && !code(&u.stats.sync) && u.tab != Tab::Stats {
+                    u.go_top(Tab::Stats, cx);
+                }
+                u.stats.sync = v;
+                true
+            },
+            cx,
+        );
+    }
+
+    fn sync_done(&mut self, r: Res<()>, cx: &mut Context<Self>) {
+        if let Err(e) = r {
+            self.warn(e, cx);
+        }
+        self.watch_sync(cx);
+    }
+
+    fn sync_panel(&self, cx: &mut Context<Self>) -> Div {
+        let v = &self.stats.sync;
+        let note = |t: String| div().fs(0.8, 1.5).fg(TEXT2).child(t);
+        let row = |name: String, hint: String| {
+            div().flex().items_center().gap(rems(1.)).mt(rems(0.7)).child(
+                div().flex_1().min_w_0().child(div().truncate().fs(0.86, 1.3).child(name)).child(div().truncate().fs(0.7, 1.4).fg(TEXT3).child(hint)),
+            )
+        };
+        let out = panel().child(panel_head("Cihazlar"));
+        if !v.signed {
+            return out.child(note("YouTube hesabına giriş yap: aynı hesaptaki ve aynı ağdaki cihazlarının istatistikleri birleşsin.".into()));
+        }
+        if let Some(p) = &v.pair {
+            return match p.state.as_str() {
+                "ask" | "wait" | "yes" => out.child(note(if p.state == "yes" { format!("{} cihazının onayı bekleniyor…", p.name) } else { format!("{} cihazına bağlanılıyor…", p.name) })),
+                "code" => out
+                    .child(note(format!("{} ile eşleşiyor. İki cihazda da bu kod mu yazıyor?", p.name)))
+                    .child(div().my(rems(0.8)).fs(2.2, 1.1).bold().child(format!("{} {}", p.code.get(..3).unwrap_or(""), p.code.get(3..).unwrap_or(""))))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(rems(0.6))
+                            .child(btn("sync-yes", "AYNI, EŞLEŞTİR", Btn::Solid).on_click(cx.listener(|u, _, _, cx| u.sync_done(sync::answer(true), cx))))
+                            .child(btn("sync-no", "FARKLI", Btn::Plain).on_click(cx.listener(|u, _, _, cx| u.sync_done(sync::answer(false), cx)))),
+                    ),
+                s => out
+                    .child(note(if s == "done" { format!("✓ {} eşleşti. Bundan sonra uygulama kapalıyken de eşitlenir.", p.name) } else { format!("{} eşleşmedi: {s}", p.name) }))
+                    .child(div().flex().mt(rems(0.8)).child(btn("sync-ok", "TAMAM", Btn::Plain).on_click(cx.listener(|u, _, _, cx| u.sync_done(sync::answer(false), cx))))),
+            };
+        }
+        let peers = v.peers.iter().enumerate().map(|(k, p)| {
+            let hint = match p {
+                _ if !p.status.is_empty() => p.status.clone(),
+                _ if p.live => "◉ bağlı, anında eşitleniyor".into(),
+                _ if p.at == 0 => "henüz bağlanmadı".into(),
+                _ => format!("şu an ağda değil · son: {}", ago(p.at)),
+            };
+            let (id, name) = (p.id.clone(), p.name.clone());
+            row(p.name.clone(), hint).child(btn(("sync-forget", k), "KALDIR", Btn::Ghost).on_click(cx.listener(move |u, _, _, cx| {
+                let id = id.clone();
+                let run = act(move |u, _, cx| u.sync_done(sync::forget(&id), cx));
+                u.confirm(format!("{name} ile eşitleme dursun mu? Şimdiye kadar birleşen istatistikler iki cihazda da kalır."), run, cx);
+            })))
+        });
+        let near = v.near.iter().enumerate().map(|(k, (id, name))| {
+            let id = id.clone();
+            row(name.clone(), "aynı ağda, aynı hesapta".into())
+                .child(btn(("sync-ask", k), "EŞLEŞTİR", Btn::Solid).on_click(cx.listener(move |u, _, _, cx| u.sync_done(sync::ask(&id), cx))))
+        });
+        let hint = match (v.peers.is_empty(), v.near.is_empty()) {
+            (true, true) => "Öteki cihazında da Flux Music'i aç: aynı ağda ve aynı YouTube hesabındaysa burada görünür.",
+            (true, false) => "Bir kez eşleştir; istatistikler iki cihazda da aynı olur.",
+            _ => "İstatistikler bu cihazlarla aynı tutulur, uygulama kapalıyken de. Başka yere gönderilmez.",
+        };
+        out.child(note(hint.into())).children(peers.collect::<Vec<_>>()).children(near.collect::<Vec<_>>())
     }
 
     pub fn stats_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -96,7 +185,7 @@ impl Ui {
         let wide = self.width(window) > 62.;
         let body = match self.stats.shown.clone() {
             None => vec![],
-            Some(s) if s.empty => vec![empty_box("birkaç şarkı çal: neyi, ne zaman, ne kadar dinlediğin burada birikir").into_any_element()],
+            Some(s) if s.empty => vec![empty_box("birkaç şarkı çal: neyi, ne zaman, ne kadar dinlediğin burada birikir").into_any_element(), self.sync_panel(cx).into_any_element()],
             Some(s) => self.stats_body(&s, wide, cx),
         };
         self.page("stats").px(rems(2.)).pt(rems(1.4)).pb(rems(3.)).flex().flex_col().gap(rems(1.)).child(top).children(body).into_any_element()
@@ -123,6 +212,11 @@ impl Ui {
             .child(tile("SANATÇI", s.artists.to_string(), String::new()))
             .child(tile("GÜN SERİSİ", s.streak.0.to_string(), format!("en uzun: {}", s.streak.1)));
         let mut out = vec![hero.into_any_element(), tiles.into_any_element()];
+        // Eşleştirilecek bir şey varken üstte, sonra altta.
+        let first = self.stats.sync.pair.is_some() || self.stats.sync.peers.is_empty() && !self.stats.sync.near.is_empty();
+        if first {
+            out.insert(0, self.sync_panel(cx).into_any_element());
+        }
         if s.ms == 0 {
             out.push(empty_box("bu dönemde bir şey çalınmadı").into_any_element());
         } else {
@@ -132,11 +226,14 @@ impl Ui {
             out.push(pair(self.top_songs(s, cx), self.top_artists(s, cx)));
             out.push(pair(dayparts(s), heatmap(s)));
         }
+        if !first {
+            out.push(self.sync_panel(cx).into_any_element());
+        }
         let foot = div()
             .flex()
             .items_center()
             .gap(rems(1.))
-            .child(div().flex_1().min_w_0().fs(0.72, 1.5).fg(TEXT3).child("Yalnız bu bilgisayarda, Flux Music'te çaldıklarından sayılır; hiçbir yere gönderilmez."))
+            .child(div().flex_1().min_w_0().fs(0.72, 1.5).fg(TEXT3).child("Flux Music'te çaldıklarından sayılır; yalnız eşleştirdiğin cihazlara gider."))
             .child(btn("stats-clear", "GEÇMİŞİ SİL", Btn::Danger).on_click(cx.listener(|u, _, _, cx| {
                 let run = act(|u, _, cx| match stats::clear() {
                     Ok(()) => {
@@ -145,14 +242,14 @@ impl Ui {
                     }
                     Err(e) => u.warn(format!("silinemedi: {e}"), cx),
                 });
-                u.confirm("Bu bilgisayarda sayılan bütün dinlemeler silinecek, istatistikler sıfırdan başlayacak. Kitaplığın ve listelerin değişmez.", run, cx);
+                u.confirm("Bütün dinleme geçmişi bu bilgisayardan ve eşleşen cihazlardan silinecek, istatistikler sıfırdan başlayacak. Kitaplığın ve listelerin değişmez.", run, cx);
             })));
         out.push(foot.into_any_element());
         out
     }
 
     fn top_songs(&self, s: &Stats, cx: &mut Context<Self>) -> Div {
-        let songs = s.top_songs.iter().map(|t| song(&t.song).unwrap_or_else(|| Song { id: t.song.clone(), title: t.title.clone(), artist: t.artist.clone(), ..Default::default() }));
+        let songs = s.top_songs.iter().map(|t| song(&t.song).unwrap_or_else(|| from_afar(t)));
         let list: Rc<Vec<Song>> = Rc::new(songs.collect());
         let rows = s.top_songs.iter().enumerate().map(|(k, t)| {
             let row = self.song_row(&list[k], &Ctx { at: At::Other, k, list: list.clone() }, parts::Look { id: format!("stats-song-{k}"), ..Default::default() }, cx);
@@ -172,7 +269,7 @@ impl Ui {
                 .gap(rems(0.7))
                 .px(rems(0.6))
                 .hover(|s| s.bg(rgba(HOVER)))
-                .child(covers::cover(&song(&t.song).unwrap_or_default().thumb, 2.4, cx))
+                .child(covers::cover(&song(&t.song).unwrap_or_else(|| from_afar(t)).thumb, 2.4, cx))
                 .child(
                     div()
                         .flex_1()
@@ -187,6 +284,22 @@ impl Ui {
             ranked(k, t, div().h(rems(parts::ROW)).child(row).into_any_element())
         });
         panel().child(panel_head("En çok dinlenen sanatçılar")).children(rows.collect::<Vec<_>>())
+    }
+}
+
+/// Başka cihazda dinlenmiş, bu kitaplıkta olmayan şarkı.
+fn from_afar(t: &Top) -> Song {
+    let thumb = t.song.strip_prefix("yt:").map(crate::yt::video_thumb).unwrap_or_default();
+    Song { id: t.song.clone(), title: t.title.clone(), artist: t.artist.clone(), thumb, ..Default::default() }
+}
+
+/// "5 dk önce"
+fn ago(at: i64) -> String {
+    match (crate::store::now_ms() - at) / 60_000 {
+        ..1 => "az önce".into(),
+        m @ 1..60 => format!("{m} dk önce"),
+        m @ 60..1440 => format!("{} sa önce", m / 60),
+        m => format!("{} gün önce", m / 1440),
     }
 }
 
@@ -223,7 +336,7 @@ fn activity(s: &Stats) -> Div {
     // 30 günde her sayı sığmaz.
     let step = if s.bars.len() > 16 { 5 } else { 1 };
     let labels = s.bars.iter().enumerate().map(|(i, b)| {
-        let show = (s.bars.len() - 1 - i) % step == 0;
+        let show = (s.bars.len() - 1 - i).is_multiple_of(step);
         div().flex_1().min_w_0().flex().justify_center().whitespace_nowrap().fs(0.66, 1.2).fg(TEXT3).when(show, |d| d.child(b.label.clone()))
     });
     panel()

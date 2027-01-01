@@ -471,6 +471,8 @@ impl Ui {
         if self.ticks % 10 == 0 {
             if self.tab == Tab::Stats {
                 self.load_stats(cx);
+            } else {
+                self.watch_sync(cx);
             }
             self.ask_update(cx);
         }
@@ -506,6 +508,23 @@ impl Ui {
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.poll(
+            work,
+            |u, r, cx| {
+                done(u, r, cx);
+                true
+            },
+            cx,
+        );
+    }
+
+    /// [`Self::job`] gibi; `done` bir şey değiştirmediyse (false) boşuna çizilmez.
+    pub fn poll<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) -> bool + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
             let _ = tx.send(work());
@@ -513,8 +532,9 @@ impl Ui {
         cx.spawn(async move |this, cx| {
             if let Ok(r) = rx.await {
                 let _ = this.update(cx, |u, cx| {
-                    done(u, r, cx);
-                    cx.notify();
+                    if done(u, r, cx) {
+                        cx.notify();
+                    }
                 });
             }
         })

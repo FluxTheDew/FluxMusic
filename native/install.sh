@@ -12,6 +12,9 @@ refresh_icons() {
   [ ! -f "$DATA/icons/hicolor/icon-theme.cache" ] || gtk-update-icon-cache -qtf "$DATA/icons/hicolor" 2>/dev/null || rm -f "$DATA/icons/hicolor/icon-theme.cache"
 }
 if [ "$1" = "--remove" ]; then
+  systemctl --user disable --now flux-music-sync.service 2>/dev/null || true
+  rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/flux-music-sync.service"
+  pkill -xf "$BIN --sync" 2>/dev/null || true
   rm -f "$APP" "$BIN" "$DATA"/icons/hicolor/*/apps/flux-music.png
   refresh_icons
   echo "kaldırıldı (kitaplığın $DATA/flux-music içinde duruyor)"; exit 0

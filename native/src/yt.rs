@@ -138,6 +138,13 @@ pub fn logged_in() -> bool {
     sapisid(&cookie()).is_some()
 }
 
+/// Girişli hesabın adı, @kullanıcı; dosyadan, her süreç güncelini görsün.
+pub fn account_id() -> Option<String> {
+    let get = |k| store::account_now(k).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    sapisid(&slim_cookie(&get("cookie")?))?;
+    get("handle").or_else(|| get("name"))
+}
+
 /// Bu çerezlerle oturum açılmış mı? Açılmışsa saklanacak çerez satırı.
 pub fn session_cookie(cookies: &[(String, String)]) -> Option<String> {
     let c = slim_cookie(&cookies.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; "));
@@ -333,7 +340,7 @@ pub fn sized(u: &str, px: u32) -> String {
     u.into()
 }
 
-fn video_thumb(id: &str) -> String {
+pub fn video_thumb(id: &str) -> String {
     format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")
 }
 

@@ -40,6 +40,10 @@ object YtAccount {
         .joinToString("; ")
     val loggedIn get() = sapisid() != null
 
+    /** Girişli hesabın adı, @kullanıcı; bilgisayardakiyle aynı olmalı (yt.rs account_id). */
+    val accountId: String? get() = if (!loggedIn) null else
+        listOf("handle", "name").firstNotNullOfOrNull { k -> sp.get(k)?.trim()?.takeIf { it.isNotEmpty() } }
+
     fun save(cookie: String) {
         sp.put("cookie", cookie)
         rev++

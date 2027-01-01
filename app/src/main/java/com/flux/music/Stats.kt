@@ -7,43 +7,100 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import java.util.TreeMap
 
 /**
  * Dinleme istatistikleri: neyi, ne zaman, ne kadar dinledin. Kurallar bilgisayardakiyle aynı
  * (native/src/stats.rs); birini değiştirince ötekini de değiştir.
  *
- * Her dinleme plays.jsonl'de bir satır. Süren dinleme plays.open'da durur, bitince dosyaya eklenir:
- * uygulama öldürülürse en çok son 10 saniyesi kaybolur.
+ * plays.jsonl'de her satır bir kayıt; aynı dinlemenin (cihaz + başlangıç) sonraki satırı öncekinin yerine
+ * geçer. Süren dinleme plays.open'da durur: uygulama öldürülürse en çok son 10 saniyesi kaybolur.
+ *
+ * Her kaydı onu sayan cihaz yazar ve her değişiklikte sıradaki rev'i verir. Öteki cihaz "sendekinin
+ * sonuncusu şu" der, sonrası gönderilir ([Sync]); aynı kayıt iki kez gelse de sonuç değişmez.
  */
 object Stats {
     /** Bundan kısası şarkı atlarken geçilmiştir, hiç yazılmaz. */
     private const val LEAST = 5_000L
     /** Bu kadar ya da şarkının yarısı duyulduysa "bir kez dinlendi" sayılır. */
     private const val PLAYED = 30_000L
+    private const val DAY = 86_400_000L
 
     val MONTHS = listOf("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık")
     private val SHORT_DAYS = listOf("Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz")
 
+    /** Dosyadaki ve cihazlar arasında giden kayıt (alan adları stats.rs'teki Row ile aynı). */
+    data class Row(
+        val dev: String, val rev: Long, val at: Long, val ms: Long, val counted: Boolean,
+        val song: String, val title: String, val artist: String,
+    ) {
+        fun json(): JSONObject = JSONObject().put("dev", dev).put("rev", rev).put("at", at).put("ms", ms).put("counted", counted)
+            .put("song", song).put("title", title).put("artist", artist)
+
+        companion object {
+            fun of(o: JSONObject) = Row(
+                o.getString("dev"), o.getLong("rev"), o.getLong("at"), o.getLong("ms"), o.getBoolean("counted"),
+                o.getString("song"), o.getString("title"), o.getString("artist"),
+            )
+        }
+    }
+
     private class Open(val song: String, var turn: Int, val at: Long, var dur: Long) {
         var ms = 0L
         var saved = 0L
+        var counted = false
     }
 
     private lateinit var file: File
     private lateinit var openFile: File
     private var cur: Open? = null
     private var last = 0L
+    /** Cihaz → ondan alınan son rev. */
+    private val seen = TreeMap<String, Long>()
+    /** Geçmişin silindiği an; öncesindeki dinlemeler hiçbir cihazda sayılmaz. */
+    @Volatile var cleared = 0L
+        private set
+    /** Bu cihazın kimliği. */
+    lateinit var device: String
+        private set
+    /** Kayıtlar değiştikçe değişir. */
+    @Volatile var rev = 0L
+        private set
+    /** Gönderilecek yeni kayıt var. */
+    @Volatile var onChange: () -> Unit = {}
 
     @Synchronized
-    fun init(dir: File) {
+    fun init(dir: File, id: String) {
         file = File(dir, "plays.jsonl")
         openFile = File(dir, "plays.open")
+        device = id
         cur = null
         last = 0
-        // Yarım yazılmış satır sonrakiyle birleşmesin.
-        runCatching { if (file.exists() && file.length() > 0 && !file.readText().endsWith("\n")) file.appendText("\n") }
-        closeOpenFile()
+        cleared = 0
+        seen.clear()
+        val lines = if (file.exists()) file.readLines() else emptyList()
+        for (l in lines) {
+            val o = runCatching { JSONObject(l) }.getOrNull() ?: continue
+            if (o.has("cleared")) {
+                cleared = maxOf(cleared, o.getLong("cleared"))
+                o.getJSONObject("seen").let { s -> for (k in s.keys()) saw(k, s.getLong(k)) }
+            } else runCatching { Row.of(o) }.onSuccess { saw(it.dev, it.rev) }
+        }
+        val rows = fold(lines)
+        // Yarım yazılmış satır sonrakiyle birleşmesin; eskimiş satırlar da birikmesin.
+        if (lines.size > rows.size * 2 + 500 || file.exists() && file.length() > 0 && !endsWithNewline()) write { rewrite(rows) }
+        if (openFile.exists()) {
+            runCatching { Row.of(JSONObject(openFile.readText())) }.onSuccess { publish(it) }
+            openFile.delete()
+        }
+        touch()
     }
+
+    private fun endsWithNewline() = java.io.RandomAccessFile(file, "r").use { it.seek(it.length() - 1); it.read() == 10 }
+
+    private fun saw(dev: String, r: Long) { if (r > (seen[dev] ?: 0)) seen[dev] = r }
+
+    private fun touch() { rev = seen.values.sum() + cleared }
 
     /**
      * Çalarken saniyede bir. [turn] her yeni çalmada değişir, [clock] geri gitmeyen saat (ms).
@@ -63,7 +120,7 @@ object Stats {
         val o = cur ?: Open(id, turn, System.currentTimeMillis(), dur).also { cur = it }
         o.ms += gone
         o.dur = dur
-        if (o.ms >= LEAST && (o.saved == 0L || o.ms - o.saved >= 10_000)) save(o)
+        if (o.ms >= LEAST && (o.saved == 0L || o.ms - o.saved >= 10_000)) save(o, false)
     }
 
     /** Süren dinlemeyi kapat. */
@@ -72,54 +129,113 @@ object Stats {
         val o = cur ?: return
         cur = null
         if (o.ms < LEAST) return
-        save(o)
-        closeOpenFile()
-    }
-
-    private fun save(o: Open) {
-        val s = Library.get(o.song)
-        o.saved = o.ms
-        val line = JSONObject().put("song", o.song).put("title", s?.title ?: "").put("artist", s?.artist ?: "")
-            .put("at", o.at).put("ms", o.ms).put("counted", o.ms >= PLAYED || o.dur > 0 && o.ms * 2 >= o.dur)
-        write { openFile.writeText(line.toString()) }
-    }
-
-    private fun closeOpenFile() = write {
-        if (!openFile.exists()) return@write
-        val line = openFile.readText()
-        if (parse(line) != null) file.appendText(line + "\n")
+        save(o, true)
         openFile.delete()
+    }
+
+    /** Diğer cihazlara dinleme sayılınca ve bitince gider; aradaki süre yalnız buraya yazılır. */
+    private fun save(o: Open, done: Boolean) {
+        val s = Library.get(o.song)
+        val counted = o.ms >= PLAYED || o.dur > 0 && o.ms * 2 >= o.dur
+        val row = Row(device, 0, o.at, o.ms, counted, o.song, s?.title ?: "", s?.artist ?: "")
+        write { openFile.writeText(row.json().toString()) }
+        if (done || counted != o.counted) publish(row)
+        o.saved = o.ms
+        o.counted = counted
+    }
+
+    private fun publish(r: Row) {
+        if (r.at <= cleared) return
+        saw(device, (seen[device] ?: 0) + 1)
+        append(listOf(r.copy(dev = device, rev = seen.getValue(device))))
+        touch()
+        onChange()
+    }
+
+    private fun append(rows: List<Row>) = write { file.appendText(rows.joinToString("") { it.json().toString() + "\n" }) }
+
+    private fun rewrite(rows: Collection<Row>) {
+        val tmp = File(file.path + ".tmp")
+        val head = JSONObject().put("cleared", cleared).put("seen", JSONObject(seen as Map<*, *>))
+        tmp.writeText(head.toString() + "\n" + rows.joinToString("") { it.json().toString() + "\n" })
+        if (!moveOver(tmp, file)) error("dosya taşınamadı")
     }
 
     private fun write(work: () -> Unit) {
         runCatching(work).onFailure { Logbook.add("ERR", "istatistik yazılamadı: ${it.message}") }
     }
 
-    /** Bütün geçmişi sil. */
+    /** Aynı dinlemenin son hâli kalır. */
+    private fun fold(lines: List<String>): Collection<Row> {
+        val out = LinkedHashMap<String, Row>()
+        for (l in lines) {
+            val r = runCatching { Row.of(JSONObject(l)) }.getOrNull() ?: continue
+            if (r.at <= cleared) continue
+            val k = r.dev + "|" + r.at
+            val old = out[k]
+            if (old == null || r.rev >= old.rev) out[k] = r
+        }
+        return out.values
+    }
+
+    private fun lines(): List<String> = if (file.exists()) file.readLines() else emptyList()
+
+    /** Bütün geçmişi sil; eşleşen cihazlarda da silinir. */
+    fun clear() { clearUntil(System.currentTimeMillis()) }
+
+    /** Yeni bir silme ise true. */
     @Synchronized
-    fun clear() {
-        cur = null
-        openFile.delete()
-        if (file.exists() && !file.delete()) error("istatistik dosyası silinemedi")
+    fun clearUntil(time: Long): Boolean {
+        // Saati ileri kalmış bir cihaz gelecekteki dinlemeleri de yutmasın.
+        val at = minOf(time, System.currentTimeMillis() + DAY)
+        if (at <= cleared) return false
+        cleared = at
+        if (cur?.let { it.at <= at } == true) { cur = null; openFile.delete() }
+        rewrite(fold(lines()))
+        touch()
+        onChange()
+        return true
+    }
+
+    @Synchronized
+    fun have(): Map<String, Long> = TreeMap(seen)
+
+    /** Karşıdakinde olmayan kayıtlar; her cihazınki eskiden yeniye. */
+    @Synchronized
+    fun rowsAfter(theirs: Map<String, Long>): List<Row> {
+        if (seen.all { (d, r) -> r <= (theirs[d] ?: 0) }) return emptyList()
+        return fold(lines()).filter { it.rev > (theirs[it.dev] ?: 0) }.sortedWith(compareBy({ it.dev }, { it.rev }))
+    }
+
+    /** Başka cihazdan gelenleri ekle; yeni bir şey varsa true. */
+    @Synchronized
+    fun merge(rows: List<Row>): Boolean {
+        val new = rows.filter { r ->
+            (r.dev.isNotEmpty() && r.at > 0 && r.ms in 0..DAY && r.rev > (seen[r.dev] ?: 0)).also { if (it) saw(r.dev, r.rev) }
+        }
+        if (new.isEmpty()) return false
+        // Silinmişlerin yalnız rev'i işe yarar; dosyada dursun ki yeniden istenmesin.
+        append(new)
+        touch()
+        onChange()
+        return true
     }
 
     // --- sayfa ---------------------------------------------------------------------------------
 
     class Play(val song: String, val title: String, val artist: String, val ms: Long, val counted: Boolean, val day: LocalDate, val hour: Int)
 
-    private fun parse(line: String): Play? = runCatching {
-        val o = JSONObject(line)
-        val t = Instant.ofEpochMilli(o.getLong("at")).atZone(ZoneId.systemDefault())
-        Play(o.getString("song"), o.optString("title"), o.optString("artist"), o.getLong("ms"), o.optBoolean("counted"), t.toLocalDate(), t.hour)
-    }.getOrNull()
+    private fun play(r: Row): Play {
+        val t = Instant.ofEpochMilli(r.at).atZone(ZoneId.systemDefault())
+        return Play(r.song, r.title, r.artist, r.ms, r.counted, t.toLocalDate(), t.hour)
+    }
 
     /** [range]: week | month | year | all */
     // shortcut: her açılışta bütün dosya okunur; yüz binlerce dinlemede yavaşlarsa SQLite'a taşı.
     fun load(range: String): JSONObject {
-        val lines = synchronized(this) {
-            (if (file.exists()) file.readLines() else emptyList()) + (if (openFile.exists()) openFile.readLines() else emptyList())
-        }
-        return shape(lines.mapNotNull(::parse), range, LocalDate.now())
+        val lines = synchronized(this) { lines() }
+        // at sırası: cihazların kayıtları dosyada karışık.
+        return shape(fold(lines).sortedBy { it.at }.map(::play), range, LocalDate.now())
     }
 
     private class Top(val song: String, val title: String, val artist: String) {

@@ -8,8 +8,8 @@ class App : Application() {
         AndroidPlatform.init(this)
         Prefs.init()
         Library.init(filesDir)
-        Stats.init(filesDir)
         YtAccount.init()
+        Sync.init(filesDir)
         Sc.init()
         Yt.init()
     }

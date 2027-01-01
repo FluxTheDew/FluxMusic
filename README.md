@@ -37,7 +37,11 @@ Tek tık seçer, çift tık çalar. Şarkılar sürüklenerek sıralanır, liste
 
 ## İstatistikler
 
-Ne kadar, neyi ve ne zaman dinlediğini gösterir (7 gün, 30 gün, 12 ay, tümü). Bilgisayarda sol menüde, telefonda **Ayarlar → İstatistikler**. Her cihaz yalnız kendi çaldıklarını sayar, hiçbir yere gönderilmez; sayım bu özelliğin geldiği sürümle başlar.
+Ne kadar, neyi ve ne zaman dinlediğini gösterir (7 gün, 30 gün, 12 ay, tümü). Bilgisayarda sol menüde, telefonda **Kitaplık**'ın en üstünde. Sayım bu özelliğin geldiği sürümle başlar.
+
+Cihazların aynı istatistikleri göstermesi için: hepsinde aynı YouTube hesabına gir, aynı Wi-Fi'deyken iki cihazda da uygulamayı aç, **İstatistikler → Cihazlar**'da **Eşleştir**'e bas ve iki ekrandaki kodun aynı olduğunu onayla. Sonra uygulama kapalıyken de kendiliğinden eşitlenir; farklı hesaptaki cihazla eşitlenmez. Kayıtlar yalnız eşleşen cihazlar arasında, şifreli gider; sunucu yoktur.
+
+Eşleşme varken bilgisayarda küçük bir arka plan süreci (`flux-music --sync`) oturumla birlikte başlar, telefonda sessiz bir bildirim durur. Windows güvenlik duvarı sorarsa özel ağlarda izin ver (47830 numaralı bağlantı noktası).
 
 ## Veriler
 

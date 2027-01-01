@@ -59,6 +59,46 @@ mod sys {
         cmd.spawn()
     }
 
+    /// Uygulama kapansa da süren süreç.
+    pub fn spawn_free(cmd: &mut Command) -> io::Result<Child> {
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        cmd.spawn()
+    }
+
+    /// Ağda görünecek ad.
+    pub fn computer() -> String {
+        std::fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_owned()).unwrap_or_default()
+    }
+
+    /// Eşitleme süreci oturumla birlikte başlasın / başlamasın.
+    pub fn autostart(exe: &Path, on: bool) -> io::Result<()> {
+        const UNIT: &str = "flux-music-sync.service";
+        let cfg = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| std::env::home_dir().unwrap_or_default().join(".config"), PathBuf::from);
+        let file = cfg.join("systemd/user").join(UNIT);
+        let text = format!(
+            "[Unit]\nDescription=Flux Music: istatistikleri diğer cihazlarla eşitler\n\n[Service]\nExecStart=\"{}\" --sync\nEnvironment=FLUX_UNIT=1\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n",
+            exe.display()
+        );
+        let run = |args: &[&str]| command("systemctl").arg("--user").args(args).output().map(drop);
+        if on && std::fs::read_to_string(&file).is_ok_and(|t| t == text) || !on && !file.exists() {
+            return Ok(());
+        }
+        if on {
+            std::fs::create_dir_all(cfg.join("systemd/user"))?;
+            std::fs::write(&file, text)?;
+            run(&["daemon-reload"])?;
+            return run(&["enable", UNIT]);
+        }
+        run(&["disable", UNIT])?;
+        std::fs::remove_file(&file)?;
+        run(&["daemon-reload"])
+    }
+
     pub type Pipe = std::os::unix::net::UnixStream;
 
     pub fn connect(path: &Path, timeout: Option<Duration>) -> io::Result<Pipe> {
@@ -215,7 +255,7 @@ mod sys {
     use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
     use windows_sys::Win32::System::JobObjects::*;
     use windows_sys::Win32::System::Pipes::CreatePipe;
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
     use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CreateEventW, INFINITE, WaitForSingleObject};
     use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, MB_ICONERROR, MessageBoxW, SW_RESTORE, SetForegroundWindow, ShowWindow};
@@ -266,6 +306,30 @@ mod sys {
         });
         unsafe { AssignProcessToJobObject(job as HANDLE, child.as_raw_handle()) };
         Ok(child)
+    }
+
+    /// Uygulama kapansa da süren süreç.
+    pub fn spawn_free(cmd: &mut Command) -> io::Result<Child> {
+        cmd.spawn()
+    }
+
+    /// Ağda görünecek ad.
+    pub fn computer() -> String {
+        std::env::var("COMPUTERNAME").unwrap_or_default()
+    }
+
+    /// Eşitleme süreci oturumla birlikte başlasın / başlamasın.
+    pub fn autostart(exe: &Path, on: bool) -> io::Result<()> {
+        let (key, name) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Run"), wide("FluxMusicSync"));
+        let r = unsafe {
+            if on {
+                let v = wide(&format!("\"{}\" --sync", exe.display()));
+                RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, v.as_ptr().cast(), size_of_val(&v[..]) as u32)
+            } else {
+                RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr())
+            }
+        };
+        if r == ERROR_SUCCESS || !on && r == ERROR_FILE_NOT_FOUND { Ok(()) } else { Err(io::Error::from_raw_os_error(r as i32)) }
     }
 
     /// Adlandırılmış boru. Örtüşen (overlapped) G/Ç: bir iş parçacığı okurken diğeri yazabilsin.

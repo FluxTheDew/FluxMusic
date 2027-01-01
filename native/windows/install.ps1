@@ -13,12 +13,14 @@ if (-not $Remove -and -not (Test-Path (Join-Path $src 'flux-music.exe'))) {
 $links = 'Programs', 'DesktopDirectory' | ForEach-Object { Join-Path ([Environment]::GetFolderPath($_)) 'Flux Music.lnk' }
 # Açıksa kapat (eski sürümün adı FluxMusic'ti).
 Get-Process flux-music, FluxMusic -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dest, 'OrdinalIgnoreCase') } | ForEach-Object {
-    $_.CloseMainWindow() | Out-Null
+    # Penceresiz olan eşitleme süreci; kapatılmayı beklemez.
+    if (-not $_.CloseMainWindow()) { $_.Kill(); $_.WaitForExit(); return }
     if (-not $_.WaitForExit(8000)) { $_.Kill(); $_.WaitForExit() }
 }
 $fresh = $src.TrimEnd('\') -ne $dest # kurulu klasörün içinden çalıştırıldıysa kendini silmesin
 if (($Remove -or $fresh) -and (Test-Path $dest)) { Remove-Item -Recurse -Force $dest }
 if ($Remove) {
+    Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' FluxMusicSync -ErrorAction SilentlyContinue
     $links | Where-Object { Test-Path $_ } | Remove-Item -Force
     'kaldırıldı (kitaplığın %APPDATA%\flux-music içinde duruyor)'
     return

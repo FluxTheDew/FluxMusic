@@ -26,6 +26,12 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 // --- veri klasörü ---------------------------------------------------------------------------
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
+static OWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Kullanıcının asıl klasörü; `--data` ile açılan deneme değil.
+pub fn is_own() -> bool {
+    OWN.load(Relaxed)
+}
 
 pub fn dir() -> &'static Path {
     #[cfg(test)]
@@ -52,6 +58,13 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
 /// Veriyi yükle. İlk açılışta eski (web arayüzlü) uygulamanın verisi KOPYALANIR: ikisi aynı
 /// dosyaya yazıp birbirinin kitaplığını ezmesin, eskisi de çalışmaya devam etsin.
 pub fn init(custom: Option<PathBuf>) -> Res<()> {
+    place(custom)?;
+    LazyLock::force(&LIB);
+    Ok(())
+}
+
+/// Kitaplığı belleğe almadan yalnız klasörü belirle.
+pub fn place(custom: Option<PathBuf>) -> Res<()> {
     let own = custom.is_none();
     let d = custom.unwrap_or_else(|| data_home().join("flux-music"));
     fs::create_dir_all(d.join("covers")).map_err(|e| format!("veri klasörü açılamadı: {e}"))?;
@@ -68,7 +81,7 @@ pub fn init(custom: Option<PathBuf>) -> Res<()> {
         }
     }
     let _ = DIR.set(d);
-    LazyLock::force(&LIB);
+    OWN.store(own, Relaxed);
     Ok(())
 }
 
@@ -134,6 +147,11 @@ pub fn clear_logs() {
 }
 
 // --- anahtar-değer (ayarlar, hesap) -------------------------------------------------------------
+
+/// Dosyadaki güncel değer: hesap başka süreçte değişmiş olabilir.
+pub fn account_now(key: &str) -> Option<String> {
+    Kv::open("account.json").get(key)
+}
 
 pub struct Kv {
     file: &'static str,
