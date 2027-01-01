@@ -255,8 +255,8 @@ object Sync {
     /** Açık yuvalar ve iş parçacıkları; [start] ile kurulur, [stop] ile kapanır. */
     private class Node {
         private val me = Stats.device
-        private val udp = DatagramSocket(null).apply { reuseAddress = true; broadcast = true; bind(InetSocketAddress(port)) }
-        private val tcp = try { ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(port)) } } catch (e: IOException) { udp.close(); throw e }
+        private val udp = DatagramSocket(null).apply { reuseAddress = true; broadcast = true; bind(InetSocketAddress(Sync.port)) } // yalın "port" burada yuvanınki
+        private val tcp = try { ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(Sync.port)) } } catch (e: IOException) { udp.close(); throw e }
         private val conns = CopyOnWriteArrayList<Conn>()
         private val wake = java.lang.Object()
         private var poked = true
