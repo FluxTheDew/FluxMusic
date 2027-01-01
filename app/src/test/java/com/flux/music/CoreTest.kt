@@ -106,7 +106,7 @@ class CoreTest {
         // Uygulama öldürülürse yarım kalan dinleme sonraki açılışta yerine konur.
         for (i in 0 until 12) second(4, true, i * 1000L)
         Stats.init(dir, "ben")
-        assertEquals(listOf(22_000L, 10_000L), Stats.rowsAfter(emptyMap()).sortedBy { it.rev }.map { it.ms / 1000 * 1000 }.let { listOf(it[0], it[1]) })
+        assertEquals(listOf(22_000L, 5_000L), Stats.rowsAfter(emptyMap()).map { it.ms }) // 5. saniyede yazılmıştı, sonraki kayıt 15.'deydi
         Stats.clear()
         assertEquals(true, Stats.load("all").getBoolean("empty"))
     }
