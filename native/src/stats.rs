@@ -583,7 +583,8 @@ mod tests {
         let me = device().unwrap();
         let sent = rows_after(&Have::new(), 9999).unwrap();
         assert!(sent.iter().any(|r| r.dev == me && r.song == "x:sayac" && r.ms == 21_000 && r.rev > 0));
-        assert!(rows_after(&have().unwrap(), 9999).unwrap().is_empty());
+        // Öteki testler aynı dosyaya başka cihaz adına yazıyor.
+        assert!(!rows_after(&have().unwrap(), 9999).unwrap().iter().any(|r| r.dev == me));
     }
 
     #[test]
