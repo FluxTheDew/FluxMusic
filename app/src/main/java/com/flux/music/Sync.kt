@@ -117,7 +117,7 @@ object Sync {
         }
         val around = JSONArray()
         val since = System.currentTimeMillis() - 30_000
-        near.values.filter { it.at > since && it.id !in peers }.sortedBy { it.name }.forEach { around.put(JSONObject().put("id", it.id).put("name", it.name)) }
+        near.values.filter { it.at > since && !peers.containsKey(it.id) }.sortedBy { it.name }.forEach { around.put(JSONObject().put("id", it.id).put("name", it.name)) }
         return JSONObject().put("signed", YtAccount.accountId != null).put("peers", list).put("near", around)
             .put("pair", pair?.let { JSONObject().put("name", it.name).put("code", it.code).put("state", it.state) } ?: JSONObject.NULL)
     }
@@ -425,10 +425,11 @@ object Sync {
                     "hi" -> {
                         if (o.optString("account") != hash) throw IOException("farklı YouTube hesabı")
                         c.sock.soTimeout = SILENCE
-                        c.out.add(Msg.Hi(haveOf(o.optJSONObject("have")), o.optLong("cleared")))
                         // Aynı yönden ikinci bağlantı: eskisi kopmuş da haberimiz olmamıştır.
                         hangUp { it.peer.id == p.id && it.dialer == c.dialer }
                         conns.add(c)
+                        // Listeye girdikten sonra: arada yazılan dinleme atlanmasın.
+                        c.out.add(Msg.Hi(haveOf(o.optJSONObject("have")), o.optLong("cleared")))
                         Stats.clearUntil(o.optLong("cleared"))
                         p.name = o.text("name")
                         p.status = ""

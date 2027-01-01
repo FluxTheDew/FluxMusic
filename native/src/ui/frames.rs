@@ -135,6 +135,19 @@ fn frames_speed() {
         u.toggle_dock(Dock::Queue, cx);
         u.scroll("stats").set_offset(point(px(0.), px(-9000.)));
     });
+    // Eşitleme bölümü: önce kod sorulur, sonra eşleşen ve yakındaki cihazlar.
+    std::fs::write(store::dir().join("account.json"), r#"{"cookie": "SAPISID=x", "handle": "@deneme"}"#).unwrap();
+    let sql = |q: &str| crate::stats::with(|c| c.execute_batch(q)).unwrap();
+    sql("INSERT INTO pair VALUES (1, 'a', 'Salondaki bilgisayar', '231104', 'code')");
+    s.run("esle-kod", 30, |u, _, cx| {
+        u.scroll("stats").set_offset(point(px(0.), px(0.)));
+        u.watch_sync(cx);
+    });
+    sql("DELETE FROM pair; INSERT INTO peers(id, name, key, addr, live) VALUES ('a', 'Salondaki bilgisayar', x'00', '', 1), ('b', 'Telefon', x'00', '', 0);");
+    s.run("esle-liste", 30, |u, _, cx| {
+        u.scroll("stats").set_offset(point(px(0.), px(-9000.)));
+        u.watch_sync(cx);
+    });
     s.run("panel-geri", 30, |u, _, cx| u.toggle_dock(Dock::Queue, cx));
     s.run("cal-sayfasi", 30, |u, _, cx| u.open_player(cx));
     s.run("cal-kapan", 30, |u, _, cx| u.open_player(cx));

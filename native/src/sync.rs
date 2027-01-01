@@ -637,7 +637,6 @@ impl Me {
                         return Err("farklı YouTube hesabı".into());
                     }
                     let _ = read.set_read_timeout(None);
-                    let _ = tx.send(Msg::Hi(serde_json::from_value(v["have"].clone()).unwrap_or_default(), v["cleared"].as_i64().unwrap_or(0)));
                     if stats::clear_until(v["cleared"].as_i64().unwrap_or(0))? {
                         self.push();
                     }
@@ -649,6 +648,8 @@ impl Me {
                         }
                         all.push(c);
                     }
+                    // Listeye girdikten sonra: arada yazılan dinleme atlanmasın.
+                    let _ = tx.send(Msg::Hi(serde_json::from_value(v["have"].clone()).unwrap_or_default(), v["cleared"].as_i64().unwrap_or(0)));
                     let name = text(&v["name"])?;
                     stats::with(|c| c.execute("UPDATE peers SET live = 1, status = '', at = ?2, name = ?3 WHERE id = ?1", params![id, now_ms(), name]))?;
                 }
