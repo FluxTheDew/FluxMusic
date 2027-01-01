@@ -601,6 +601,15 @@ class MainActivity : Activity() {
                 .toString()
         }
 
+        /** Dinleme istatistikleri; range: week | month | year | all. */
+        @JavascriptInterface fun listening(req: Int, range: String) = async(req) {
+            Stats.load(range).also { r ->
+                val top = r.getJSONArray("topSongs")
+                for (i in 0 until top.length()) top.getJSONObject(i).let { t -> Library.get(t.getString("song"))?.let { t.put("lib", it.uiJson()) } }
+            }
+        }
+        @JavascriptInterface fun clearListening(req: Int) = async(req) { Stats.clear(); true }
+
         // listeler
         @JavascriptInterface
         fun playlists(): String = JSONArray().apply {

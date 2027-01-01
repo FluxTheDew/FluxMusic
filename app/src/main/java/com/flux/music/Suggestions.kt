@@ -32,8 +32,23 @@ class Suggestions(private val host: QueueHost) {
     private var anchor: String? = null
     private var lastIds: List<String> = emptyList()
     private val fromSuggest = HashSet<String>()
-    /** Gösterilmiş önerilerin [songKey]'leri: ↻ aynı şarkıyı başka yüklemesiyle de geri getirmesin. */
-    private val shown = HashSet<String>()
+    /**
+     * Son gösterilen önerilerin [songKey]'leri, eskiden yeniye. Uygulama kapansa da hatırlanır:
+     * aynı şarkıdan başlayınca hep aynı öneriler gelmesin.
+     */
+    private val recentStore by lazy { Platform.store("suggest") }
+    private val recent by lazy {
+        LinkedHashSet<String>().apply {
+            runCatching { JSONArray(recentStore.get("recent") ?: "[]") }.getOrNull()?.let { a -> for (i in 0 until a.length()) add(a.getString(i)) }
+        }
+    }
+
+    private fun remember(songs: List<Song>) {
+        for (k in songs.map(::keyOf)) { recent.remove(k); recent.add(k) }
+        while (recent.size > 300) recent.remove(recent.first())
+        recentStore.put("recent", JSONArray(recent.toList()).toString())
+    }
+
     private var chips = JSONArray()
     private var chipSel = -1
     @Volatile private var busy = false
@@ -59,7 +74,7 @@ class Suggestions(private val host: QueueHost) {
         val first = ids.firstOrNull(::isSeed)
         if (first != anchor) {
             anchor = first
-            pending.clear(); shown.clear(); fromSuggest.clear()
+            pending.clear(); fromSuggest.clear()
             chips = JSONArray(); chipSel = -1
             publish()
             if (first != null) fetch(listOf(first), replace = true)
@@ -110,7 +125,7 @@ class Suggestions(private val host: QueueHost) {
     fun refresh() {
         if (anchor == null) anchor = host.ids().firstOrNull(::isSeed)
         val old = pending.toList()
-        old.forEach { shown.add(keyOf(it)) }
+        remember(old)
         pending.clear()
         publish()
         // Aynı tohumun radyosu hep aynı ~50 şarkı: eski önerilerden ikisini de tohum yap.
@@ -134,7 +149,7 @@ class Suggestions(private val host: QueueHost) {
         Thread {
             try {
                 var newChips: JSONArray? = null
-                val lists = if (chip != null && seedIds.first().startsWith("yt:")) {
+                val lists = (if (chip != null && seedIds.first().startsWith("yt:")) {
                     listOf(YtAccount.radioPanel(seedIds.first().removePrefix("yt:"), chip).optJSONArray("songs") ?: JSONArray())
                 } else seedIds.mapIndexedNotNull { i, sid ->
                     runCatching {
@@ -143,13 +158,22 @@ class Suggestions(private val host: QueueHost) {
                         if (i == 0) newChips = r.optJSONArray("chips")
                         r.optJSONArray("songs") ?: JSONArray()
                     }.getOrNull()
+                })
+                    // YouTube aynı şarkıya hep aynı listeyi aynı sırayla veriyor.
+                    .map { a -> (0 until a.length()).mapNotNull(a::optJSONObject).shuffled() }.toMutableList()
+                // Tek tohumun havuzu dar: içinden rastgele bir şarkının radyosu da karışsın.
+                if (chip == null && seedIds.size == 1) {
+                    lists.firstOrNull()?.map { it.optString("id") }?.firstOrNull { it.startsWith("yt:") && it !in seedIds }?.let { id ->
+                        runCatching { YtAccount.radioPanel(id.removePrefix("yt:")).optJSONArray("songs") }.getOrNull()
+                            ?.let { a -> lists.add((0 until a.length()).mapNotNull(a::optJSONObject).shuffled()) }
+                    }
                 }
                 // Tohumların radyolarını sırayla karıştır: biri baskın olmasın.
                 val merged = ArrayList<Song>()
                 val seen = HashSet<String>()
-                val max = lists.maxOfOrNull { it.length() } ?: 0
+                val max = lists.maxOfOrNull { it.size } ?: 0
                 for (k in 0 until max) for (l in lists) {
-                    val o = l.optJSONObject(k) ?: continue
+                    val o = l.getOrNull(k) ?: continue
                     val id = o.optString("id")
                     if (!isSeed(id) || id in seedIds || !seen.add(id)) continue
                     merged.add(toSong(o))
@@ -159,8 +183,6 @@ class Suggestions(private val host: QueueHost) {
                     newChips?.let { c -> if (c.length() > 0 && chipSel < 0) chips = c }
                     if (replace) pending.clear()
                     fill(merged)
-                    // Hepsi daha önce gösterilmişse boş kalmasın: baştan.
-                    if (pending.isEmpty() && shown.isNotEmpty()) { shown.clear(); fill(merged) }
                     publish()
                     if (wantSkip) { wantSkip = false; if (pending.isNotEmpty()) appendOne(true) }
                     else if (host.ended() && radioOn() && !host.hasNext()) appendOne(true)
@@ -173,15 +195,18 @@ class Suggestions(private val host: QueueHost) {
         }.start()
     }
 
-    /** Sırada, listede ya da daha önce gösterilenlerde olmayanları (en çok 30) listeye koy. */
+    /**
+     * Sırada ya da listede olmayanları (en çok 30) listeye koy. Yakında gösterilmiş olanlar ancak
+     * yeni şarkı azsa girer, en eski gösterilen önce.
+     */
     private fun fill(from: List<Song>) {
-        val keys = HashSet(shown)
+        val keys = HashSet<String>()
         host.ids().forEach { id -> Library.get(id)?.let { keys.add(keyOf(it)) } }
         pending.forEach { keys.add(keyOf(it)) }
-        for (sg in from) {
-            if (pending.size >= 30) break
-            if (keys.add(keyOf(sg))) pending.add(sg)
-        }
+        val (old, fresh) = from.filter { keys.add(keyOf(it)) }.partition { keyOf(it) in recent }
+        pending.addAll(fresh.take(30 - pending.size))
+        val age = recent.withIndex().associate { it.value to it.index }
+        pending.addAll(old.sortedBy { age[keyOf(it)] }.take((10 - pending.size).coerceAtLeast(0)))
     }
 
     private fun appendOne(startNow: Boolean) {
@@ -190,7 +215,7 @@ class Suggestions(private val host: QueueHost) {
         val next = pending.removeFirstOrNull() ?: run { publish(); return }
         publish()
         fromSuggest.add(next.id)
-        shown.add(keyOf(next))
+        remember(listOf(next))
         host.append(Library.upsert(next), startNow)
     }
 

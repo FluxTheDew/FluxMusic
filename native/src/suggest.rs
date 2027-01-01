@@ -2,7 +2,7 @@
 //! Kendi eklediğin şarkılar listeyi tazeler, öneriden eklenenler tazelemez.
 
 use crate::player::{Add, Player, shuffle};
-use crate::store::{Song, log, pref_on, song, upsert};
+use crate::store::{PREFS, Song, log, pref, pref_on, song, upsert};
 use crate::sc;
 use crate::yt::{self, Chip};
 use regex::Regex;
@@ -26,8 +26,6 @@ pub struct Suggest {
     anchor: Option<String>,
     last: Vec<String>,
     from_here: HashSet<String>,
-    /// Gösterilmiş önerilerin [`song_key`]'leri: yenileyince aynı şarkı başka yüklemesiyle de dönmesin.
-    shown: HashSet<String>,
     busy: bool,
     /// Liste gelince hemen sıraya ekle (true: ve çal).
     waiting: Option<bool>,
@@ -38,6 +36,21 @@ impl Suggest {
         let (songs, chips) = (self.pending.clone(), self.chips.clone());
         self.view = Arc::new(View { songs, chips, chip: self.chip, busy: self.busy });
     }
+}
+
+/// Son gösterilen önerilerin [`song_key`]'leri, eskiden yeniye. Kapanıp açılınca da hatırlanır:
+/// aynı şarkıdan başlayınca hep aynı öneriler gelmesin.
+fn recent() -> Vec<String> {
+    serde_json::from_str(&pref("suggested")).unwrap_or_default()
+}
+
+fn remember(songs: &[Song]) {
+    let new: Vec<String> = songs.iter().map(|s| song_key(&s.title, &s.artist)).collect();
+    let mut all = recent();
+    all.retain(|k| !new.contains(k));
+    all.extend(new);
+    all.drain(..all.len().saturating_sub(300));
+    PREFS.set("suggested", &serde_json::json!(all).to_string());
 }
 
 /// Öneri tohumu olabilir (internetten çalınan şarkı).
@@ -94,7 +107,7 @@ impl Player {
         }
         let s = self.suggest.pending.remove(0);
         self.suggest.from_here.insert(s.id.clone());
-        self.suggest.shown.insert(song_key(&s.title, &s.artist));
+        remember(std::slice::from_ref(&s));
         self.suggest.publish();
         upsert(std::slice::from_ref(&s));
         self.enqueue(vec![s.id], Add::End);
@@ -114,7 +127,7 @@ impl Player {
     /// Farklı tohumlarla yeni öneriler: aynı tohumun radyosu hep aynı şarkıları verir.
     pub fn refresh_suggestions(&mut self) {
         let mut old = std::mem::take(&mut self.suggest.pending);
-        self.suggest.shown.extend(old.iter().map(|s| song_key(&s.title, &s.artist)));
+        remember(&old);
         shuffle(&mut old);
         let mut seeds = self.seeds();
         if old.len() >= 2 {
@@ -154,14 +167,25 @@ impl Player {
                     None => sc::related(s).map(|l| (l, vec![])),
                 };
                 match found {
-                    Ok((songs, c)) => {
+                    Ok((mut songs, c)) => {
                         if i == 0 {
                             chips = c;
                         }
+                        // YouTube aynı şarkıya hep aynı listeyi aynı sırayla veriyor.
+                        shuffle(&mut songs);
                         lists.push(songs);
                     }
                     Err(e) => log("ERR", format!("öneri alınamadı: {e}")),
                 }
+            }
+            // Tek tohumun havuzu dar: içinden rastgele bir şarkının radyosu da karışsın.
+            if n == 1
+                && chip.is_none()
+                && let Some(v) = lists.first().and_then(|l| l.iter().find(|s| s.id != seeds[0])?.id.strip_prefix("yt:"))
+                && let Ok((mut songs, _)) = yt::radio(v, None)
+            {
+                shuffle(&mut songs);
+                lists.push(songs);
             }
             crate::player::post(move |p| {
                 if p.suggest.anchor != anchor {
@@ -178,12 +202,7 @@ impl Player {
                 if replace {
                     p.suggest.pending.clear();
                 }
-                let merged = interleave(lists, &seeds);
-                p.fill(&merged);
-                if p.suggest.pending.is_empty() && !p.suggest.shown.is_empty() {
-                    p.suggest.shown.clear(); // hepsi gösterilmiş: boş kalmasın
-                    p.fill(&merged);
-                }
+                p.fill(&interleave(lists, &seeds), &recent());
                 p.suggest.publish();
                 if let Some(play) = p.suggest.waiting.take()
                     && !p.suggest.pending.is_empty() && !p.has_next() {
@@ -193,19 +212,26 @@ impl Player {
         });
     }
 
-    /// Sırada, listede ya da daha önce gösterilenlerde olmayanları (en çok 30) listeye koy.
-    fn fill(&mut self, from: &[Song]) {
-        let mut keys = self.suggest.shown.clone();
-        keys.extend(self.items.iter().filter_map(|i| song(i)).map(|s| song_key(&s.title, &s.artist)));
+    /// Sırada ya da listede olmayanları (en çok 30) listeye koy. Yakında gösterilmiş olanlar ancak
+    /// yeni şarkı azsa girer, en eski gösterilen önce.
+    fn fill(&mut self, from: &[Song], recent: &[String]) {
+        let mut keys: HashSet<String> = self.items.iter().filter_map(|i| song(i)).map(|s| song_key(&s.title, &s.artist)).collect();
         keys.extend(self.suggest.pending.iter().map(|s| song_key(&s.title, &s.artist)));
+        let mut old = vec![];
         for s in from {
-            if self.suggest.pending.len() >= 30 {
-                break;
+            let k = song_key(&s.title, &s.artist);
+            if !keys.insert(k.clone()) {
+                continue;
             }
-            if keys.insert(song_key(&s.title, &s.artist)) {
-                self.suggest.pending.push(s.clone());
+            match recent.iter().position(|r| *r == k) {
+                Some(at) => old.push((at, s)),
+                None if self.suggest.pending.len() < 30 => self.suggest.pending.push(s.clone()),
+                None => break,
             }
         }
+        old.sort_by_key(|o| o.0);
+        let room = 10usize.saturating_sub(self.suggest.pending.len());
+        self.suggest.pending.extend(old.into_iter().take(room).map(|o| o.1.clone()));
     }
 }
 
@@ -261,6 +287,17 @@ mod tests {
         }
         assert_ne!(song_key("Creep", "TLC"), k);
         assert_ne!(song_key("No Surprises", "Radiohead"), k);
+    }
+
+    #[test]
+    fn recently_shown_songs_come_last() {
+        let l: Vec<Song> = (0..14).map(|i| Song { id: format!("yt:{i}"), title: format!("t{i}"), ..Default::default() }).collect();
+        let key = |i: usize| song_key(&l[i].title, "");
+        let mut p = Player::new(100);
+        // 9'u yakında gösterildi: 5 yeni şarkı önce, kalan 5 yer en eskilerle dolar.
+        p.fill(&l, &(0..9).rev().map(key).collect::<Vec<_>>());
+        let ids: Vec<&str> = p.suggest.pending.iter().map(|s| &s.id[3..]).collect();
+        assert_eq!(ids, ["9", "10", "11", "12", "13", "8", "7", "6", "5", "4"]);
     }
 
     #[test]

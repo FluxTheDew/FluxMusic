@@ -284,6 +284,7 @@
       <div class="page">
         <div class="set-menu" id="set-menu">
           <button type="button" data-open="acct"><span class="g">◉</span><span class="t"><b>Hesap</b><small id="sm-acct">YouTube Music girişi, eşitleme</small></span><i>›</i></button>
+          <button type="button" data-open="stats"><span class="g">▥</span><span class="t"><b>İstatistikler</b><small>neyi, ne zaman, ne kadar dinledin</small></span><i>›</i></button>
           <button type="button" data-open="play"><span class="g">▶</span><span class="t"><b>Çalma</b><small>dokununca ne olsun, internetsizken</small></span><i>›</i></button>
           <button type="button" data-open="dl"><span class="g">↓</span><span class="t"><b>İndirme</b><small id="sm-dl">kalite, otomatik indirme, depolama</small></span><i>›</i></button>
           <button type="button" data-open="local"><span class="g">◆</span><span class="t"><b>Yerel müzik</b><small id="sm-local"><span class="only-mobile">telefondaki dosyalar</span><span class="only-desktop">bilgisayardaki müzik klasörü</span></small></span><i>›</i></button>
@@ -337,6 +338,16 @@
             </div>
             <p class="note" style="margin-top:.8rem">Eşitleme beğenilenleri ve SoundCloud listelerini KİTAPLIK → LİSTELER'e getirir (tekrar eşitleyince günceller, kopyalamaz).</p>
           </div>
+        </div>
+
+        <div class="sp" data-sp="stats" hidden>
+          <div class="seg" id="ls-range">
+            <button type="button" data-r="week">7 GÜN</button>
+            <button type="button" data-r="month">30 GÜN</button>
+            <button type="button" data-r="year">12 AY</button>
+            <button type="button" data-r="all">TÜMÜ</button>
+          </div>
+          <div id="ls-body"></div>
         </div>
 
         <div class="panel sp" data-sp="play" hidden>

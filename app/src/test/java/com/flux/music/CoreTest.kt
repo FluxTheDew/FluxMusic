@@ -62,4 +62,51 @@ class CoreTest {
         Library.upsertAll(listOf(s.copy(title = "A2")))
         assertEquals(r0 + 1, Library.rev)
     }
+
+    @Test
+    fun statsWindowsTopsStreaksAndHours() {
+        val today = java.time.LocalDate.of(2026, 12, 31) // Perşembe
+        fun play(song: String, artist: String, ago: Long, hour: Int, secs: Long) =
+            Stats.Play(song, song, artist, secs * 1000, secs >= 30, today.minusDays(ago), hour)
+        val all = listOf(
+            play("eski", "A", 40, 9, 200), play("a", "A", 8, 9, 100), play("a", "A", 2, 9, 200),
+            play("b", "B", 1, 23, 200), play("c", "A, B", 0, 23, 200), play("d", "Simon & Garfunkel", 0, 23, 10),
+        )
+        // Bilgisayardaki testle (stats.rs) aynı sayılar çıkmalı.
+        val w = Stats.shape(all, "week", today)
+        assertEquals(listOf(610_000L, 100_000L, 3L, 4L, 3L), listOf("ms", "before", "plays", "songs", "fresh").map(w::getLong))
+        assertEquals(listOf(3, 3), listOf(w.getInt("streak"), w.getInt("streakBest")))
+        assertEquals(210_000L, w.getJSONArray("hours").getLong(3 * 24 + 23))
+        val bar = w.getJSONArray("bars").getJSONObject(6)
+        assertEquals("Per" to 210_000L, bar.getString("label") to bar.getLong("ms"))
+        val artists = w.getJSONArray("topArtists")
+        assertEquals(listOf(3, 2, 2), listOf(artists.length(), artists.getJSONObject(0).getInt("plays"), artists.getJSONObject(1).getInt("plays")))
+        assertEquals("Simon & Garfunkel", artists.getJSONObject(2).getString("title"))
+        val y = Stats.shape(all, "year", today).getJSONArray("bars")
+        assertEquals(12 to "Aralık 2026", y.length() to y.getJSONObject(11).getString("full"))
+        assertEquals(2, Stats.shape(all, "all", today).getJSONArray("bars").length())
+        assertEquals(0, Stats.shape(all, "all", today.plusDays(5)).getInt("streak"))
+    }
+
+    @Test
+    fun statsCountOnlyHeardTime() {
+        val dir = createTempDirectory("fmstats").toFile()
+        Platform.dataDir = dir
+        Library.init(dir)
+        Stats.init(dir)
+        var clock = 1000L
+        fun second(turn: Int, playing: Boolean, pos: Long, gone: Long = 1000) { clock += gone; Stats.tick("x:1", turn, playing, pos, 100_000, clock) }
+        for (i in 0 until 41) second(1, i % 2 == 0, i * 500L)
+        second(2, true, 20_000, 9_000_000) // kopan bağlantı aynı dinleme; uyku en çok 2 sn sayılır
+        second(3, true, 0) // baştan: yeni dinleme, 5 sn'den kısa kalır
+        Stats.finish()
+        val s = Stats.load("week")
+        assertEquals(listOf(22_000L, 0L, 1L), listOf("ms", "plays", "songs").map(s::getLong))
+        // Uygulama öldürülürse yarım kalan dinleme sonraki açılışta yerine konur.
+        for (i in 0 until 12) second(4, true, i * 1000L)
+        Stats.init(dir)
+        assertEquals(2, File(dir, "plays.jsonl").readLines().size)
+        Stats.clear()
+        assertEquals(true, Stats.load("all").getBoolean("empty"))
+    }
 }

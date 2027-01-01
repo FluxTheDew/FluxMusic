@@ -477,6 +477,12 @@ impl Ui {
         let (w, zoom) = (self.slide.inner, self.slide.zoom());
         // Sekme değişince içerik belirir.
         let body = play(div().relative().size_full().child(body), ("dock-body", tab as usize), "tab", OUT, |d, t| d.opacity(t).top(px(10. * (1. - t))));
+        // Şarkı yokken alt çubuktaki düğmeler de yok: panel buradan da kapanır.
+        let close = glyph_btn("dock-close", "✕", "paneli kapat", 1.8, TEXT2)
+            .ml_auto()
+            .mb(rems(0.4))
+            .hover(|s| s.bg(rgba(HOVER)))
+            .on_click(cx.listener(|u, _, _, cx| u.set_dock(None, cx)));
         let panel = div()
             .id("dock")
             .w(window.rem_size() * w)
@@ -488,7 +494,7 @@ impl Ui {
             .border_l_1()
             .border_color(if target { rgba(RED_LINE) } else { rgb(LINE) })
             .on_mouse_move(cx.listener(|u, _, _, cx| u.drag_over(Target::Queue, cx)))
-            .child(div().flex().flex_none().items_end().gap(rems(1.4)).h(rems(3.4 / zoom)).px(rems(1.)).border_b_1().border_color(rgb(LINE)).children(tabs))
+            .child(div().flex().flex_none().items_end().gap(rems(1.4)).h(rems(3.4 / zoom)).px(rems(1.)).border_b_1().border_color(rgb(LINE)).children(tabs).child(close))
             .child(div().flex_1().min_h_0().child(body));
         let mut panel = anim::scaled(panel);
         panel.by = zoom;

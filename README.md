@@ -37,7 +37,7 @@ Tek tık seçer, çift tık çalar. Şarkılar sürüklenerek sıralanır, liste
 
 ## İstatistikler
 
-Bilgisayarda sol menüdeki **İstatistikler** sayfası ne kadar, neyi ve ne zaman dinlediğini gösterir (7 gün, 30 gün, 12 ay, tümü). Yalnız o bilgisayarda sayılır, hiçbir yere gönderilmez; sayım bu özelliğin geldiği sürümle başlar.
+Ne kadar, neyi ve ne zaman dinlediğini gösterir (7 gün, 30 gün, 12 ay, tümü). Bilgisayarda sol menüde, telefonda **Ayarlar → İstatistikler**. Her cihaz yalnız kendi çaldıklarını sayar, hiçbir yere gönderilmez; sayım bu özelliğin geldiği sürümle başlar.
 
 ## Veriler
 

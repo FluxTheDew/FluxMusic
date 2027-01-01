@@ -480,6 +480,7 @@
     if (k === "acct") { renderAccount(); renderSc(); }
     if (k === "anim") renderAnim();
     if (k === "discord") pollDiscord();
+    if (k === "stats") renderListening();
   }
   function showSetMenu(animate) {
     setPage = null;
@@ -487,6 +488,7 @@
     $$("#settings .sp").forEach((p) => { p.hidden = true; });
     const m = $("#set-menu");
     m.hidden = false;
+    $("#settings .page").scrollTop = 0;
     if (animate) replay(m, "a-in");
   }
   $("#set-menu").addEventListener("click", (e) => {
@@ -2223,6 +2225,84 @@
     if (k === "radio") { qs.rev = -1; if (prefs.radio === "true") FM.refreshSuggestions(); qsTick(); }
   }));
 
+  // --- dinleme istatistikleri (sayım ve hesap Stats.kt'de; düzen bilgisayardaki sayfayla aynı) ------------
+
+  const LS = { month: ["son 30 günde", "önceki 30 güne göre"], week: ["son 7 günde", "önceki 7 güne göre"], year: ["son 12 ayda", "önceki 12 aya göre"], all: ["", ""] };
+  const DAYS = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
+  const SHORT_DAYS = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
+  const PARTS = [["Gece", 0, 6, "Gece kuşu"], ["Sabah", 6, 12, "Erkenci"], ["Öğleden sonra", 12, 18, "Gündüz dinleyicisi"], ["Akşam", 18, 24, "Akşam dinleyicisi"]];
+  const ls = { range: "month", songs: [], artists: [] };
+  /** 5400000 → "1 sa 30 dk" */
+  function span(ms) {
+    const all = Math.floor(ms / 60000), h = Math.floor(all / 60), m = all % 60;
+    if (!all) return ms > 0 ? "1 dk'dan az" : "0 dk";
+    return h ? h + " sa" + (m && h < 100 ? " " + m + " dk" : "") : m + " dk";
+  }
+  const pct = (part, all) => (all > 0 ? Math.round((part * 100) / all) : 0);
+  const sum = (a) => a.reduce((x, y) => x + y, 0);
+  const topAt = (a) => a.indexOf(Math.max(...a));
+
+  function renderListening() {
+    const range = ls.range;
+    $$("#ls-range button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.r === range)));
+    call("listening", range).then((s) => { if (ls.range === range) $("#ls-body").innerHTML = listeningHtml(s, range); })
+      .catch((e) => toast("istatistikler okunamadı: " + e.message, true));
+  }
+  function listeningHtml(s, range) {
+    ls.songs = s.topSongs.map((t) => t.lib || { id: t.song, title: t.title, artist: t.artist });
+    ls.artists = s.topArtists;
+    const note = '<p class="note">Yalnız bu telefonda, Flux Music\'te çaldıklarından sayılır; hiçbir yere gönderilmez.</p>';
+    if (s.empty) return '<div class="empty-box">birkaç şarkı çal: neyi, ne zaman, ne kadar dinlediğin burada birikir</div>' + note;
+    const panel = (title, body) => '<div class="panel"><div class="panel-head"><h2>' + title + "</h2></div>" + body + "</div>";
+    const tile = (n, v, d) => '<div class="panel ls-tile"><span>' + n + "</span><b>" + v + "</b><small>" + d + "</small></div>";
+    const fact = (n, v) => "<div><span>" + n + "</span><b>" + esc(v) + "</b></div>";
+    const diff = s.before ? pct(s.ms - s.before, s.before) : null;
+    let h = '<div class="panel ls-hero"><b>' + span(s.ms) + "</b><span>dinledin · " + (range === "all" ? esc(s.since) + " gününden beri" : LS[range][0]) + "</span>" +
+      (diff === null ? "" : '<small class="' + (diff < 0 ? "" : "red") + '">' + (diff < 0 ? "↓" : "↑") + " %" + Math.abs(diff) + " " + LS[range][1] + "</small>") + "</div>" +
+      '<div class="ls-tiles">' + tile("DİNLEME", s.plays, "en az 30 sn duyulan") + tile("ŞARKI", s.songs, s.fresh + " yeni") + tile("SANATÇI", s.artists, "&nbsp;") +
+      tile("GÜN SERİSİ", s.streak, "en uzun: " + s.streakBest) + "</div>";
+    if (!s.ms) h += '<div class="empty-box">bu dönemde bir şey çalınmadı</div>';
+    else {
+      const vals = s.bars.map((b) => b.ms), most = Math.max(...vals, 1), busy = s.bars[topAt(vals)];
+      const unit = /^\d{4}$/.test(busy.label) ? ["YILLIK", "YIL"] : busy.full.split(" ").length > 2 ? ["GÜNLÜK", "GÜN"] : ["AYLIK", "AY"];
+      const many = s.bars.length > 16;
+      h += panel("DİNLEME HAREKETİ", '<div class="ls-facts">' + fact(unit[0] + " ORTALAMA", span(s.ms / s.bars.length)) + fact("EN YOĞUN " + unit[1], busy.full + " · " + span(busy.ms)) + "</div>" +
+        '<div class="ls-bars' + (many ? " is-many" : "") + '">' + s.bars.map((b, i) =>
+          '<div title="' + esc(b.full + ": " + span(b.ms)) + '"><p><i class="' + (b.ms === most ? "top" : b.ms ? "" : "none") + '" style="height:' + (b.ms * 100) / most + '%"></i></p><span>' +
+          (many && (s.bars.length - 1 - i) % 5 ? "" : esc(b.label)) + "</span></div>").join("") + "</div>");
+      const rank = (k, t, row) => '<div class="ls-rank"><em>' + (k + 1) + "</em>" + row + "<span>" + t.plays + " kez<small>" + span(t.ms) + "</small></span></div>";
+      h += panel("EN ÇOK DİNLENEN ŞARKILAR", '<div id="ls-songs">' + s.topSongs.map((t, k) => rank(k, t, songRow(ls.songs[k], k, { sub: t.artist || "—" }))).join("") + "</div>");
+      h += panel("EN ÇOK DİNLENEN SANATÇILAR", s.topArtists.map((t, k) => rank(k, t, '<button class="row" type="button" data-artist="' + k + '">' + artHtml({ id: t.song }) +
+        '<div class="t"><div class="nm">' + esc(t.title) + '</div><div class="ls-share"><i style="width:' + pct(t.ms, s.ms) + '%"></i></div></div></button>')).join(""));
+      const at = (d, a, b) => sum(s.hours.slice(d * 24 + a, d * 24 + b));
+      const week = [0, 1, 2, 3, 4, 5, 6];
+      const parts = PARTS.map((p) => sum(week.map((d) => at(d, p[1], p[2])))), best = topAt(parts);
+      h += panel("GÜNÜN HANGİ VAKTİ", '<div class="ls-who">' + PARTS[best][3] + "</div>" + PARTS.map((p, i) =>
+        '<div class="ls-part' + (i === best ? " top" : "") + '"><p>' + p[0] + "<span>" + pad(p[1]) + "–" + pad(p[2]) + " · %" + pct(parts[i], s.ms) + '</span></p><div class="ls-share"><i style="width:' + pct(parts[i], s.ms) + '%"></i></div></div>').join(""));
+      const hot = Math.max(...s.hours, 1);
+      h += panel("HAFTANIN SAATLERİ", '<div class="ls-facts">' + fact("EN YOĞUN GÜN", DAYS[topAt(week.map((d) => at(d, 0, 24)))]) +
+        fact("EN YOĞUN SAAT", pad(topAt(Array.from({ length: 24 }, (_, x) => sum(week.map((d) => s.hours[d * 24 + x]))))) + ".00") + "</div>" +
+        '<div class="ls-heat">' + week.map((d) => "<span>" + SHORT_DAYS[d] + "</span>" + Array.from({ length: 24 }, (_, x) => {
+          const ms = s.hours[d * 24 + x];
+          return '<i title="' + DAYS[d] + " " + pad(x) + ".00: " + span(ms) + '"' + (ms ? ' style="background:rgba(255,42,61,' + (0.2 + (0.8 * ms) / hot).toFixed(2) + ')"' : "") + "></i>";
+        }).join("")).join("") + "<span></span>" + [0, 6, 12, 18].map((x) => "<small>" + pad(x) + "</small>").join("") + "</div>");
+    }
+    return h + note + '<button class="btn btn-danger" type="button" id="ls-clear">GEÇMİŞİ SİL</button>';
+  }
+  $("#ls-range").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b) { ls.range = b.dataset.r; renderListening(); }
+  });
+  $("#ls-body").addEventListener("click", (e) => {
+    const a = e.target.closest("[data-artist]");
+    if (a) openArtistByName(ls.artists[a.dataset.artist].title);
+    if (e.target.closest("#ls-clear")) {
+      confirmDo("Bu telefonda sayılan bütün dinlemeler silinecek, istatistikler sıfırdan başlayacak. Kitaplığın ve listelerin değişmez.", () =>
+        call("clearListening").then(() => { renderListening(); toast("dinleme geçmişi silindi"); }).catch((x) => toast("silinemedi: " + x.message, true)));
+    }
+  });
+  bindSongList($("#ls-body"), () => ls.songs, () => ({ kind: "home" }), ".row[data-k]");
+
   function renderStats() {
     const st = J(FM.stats(), {});
     $("#st-bytes").textContent = bytes(st.bytes || 0) + " · " + (st.downloaded || 0) + " şarkı";
@@ -3697,6 +3777,14 @@
       login: () => {}, logout: () => {},
       syncAccount: (req) => setTimeout(() => window.FMcb(req, JSON.stringify({ ok: true, data: { lists: 4, songs: 212 } })), 1500),
       syncList: (req) => setTimeout(() => window.FMcb(req, JSON.stringify({ ok: true, data: { songs: 40 } })), 600),
+      listening: (req, r) => setTimeout(() => window.FMcb(req, JSON.stringify({ ok: true, data: {
+        empty: false, since: "3 Ocak 2026", ms: 92e6, before: 80e6, plays: 412, songs: 96, fresh: 31, artists: 40, streak: 6, streakBest: 14,
+        bars: Array.from({ length: { week: 7, month: 30, year: 12, all: 4 }[r] }, (_, i) => ({ label: r === "all" ? String(2023 + i) : r === "year" ? "Oca" : String(i + 1), full: r === "all" ? String(2023 + i) : r === "year" ? "Ocak 2026" : i + 1 + " Ocak 2026", ms: (i * 37 % 11) * 6e5 })),
+        topSongs: songs.slice(0, 10).map((x, i) => ({ song: x.id, title: x.title, artist: x.artist, plays: 40 - i * 3, ms: 9e6 - i * 7e5, lib: x })),
+        topArtists: songs.slice(0, 10).map((x, i) => ({ song: x.id, title: x.artist, artist: "", plays: 90 - i * 8, ms: 3e7 - i * 28e5 })),
+        hours: Array.from({ length: 168 }, (_, i) => (i % 24 > 17 ? (i * 7 % 13) * 2e5 : i % 24 > 8 ? (i % 5) * 1e5 : 0)),
+      } })), 200),
+      clearListening: (req) => setTimeout(() => window.FMcb(req, JSON.stringify({ ok: true, data: true })), 100),
       setPref: () => {}, checkUpdate: () => {}, installUpdate: () => {}, restartApp: () => {},
       logs: () => "[]", clearLogs: () => {},
     };

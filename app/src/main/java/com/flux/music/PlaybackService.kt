@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -47,6 +48,8 @@ class PlaybackService : MediaSessionService() {
     private val handler = Handler(Looper.getMainLooper())
     private var errorsInRow = 0
     private var retried = HashSet<String>()
+    /** Her yeni çalmada artar: istatistik aynı şarkının tekrarını ayrı saysın. */
+    private var turn = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -101,6 +104,7 @@ class PlaybackService : MediaSessionService() {
         handler.removeCallbacks(nearEnd)
         if (instance === this) instance = null
         save()
+        Stats.finish()
         session.release()
         player.release()
         super.onDestroy()
@@ -138,6 +142,7 @@ class PlaybackService : MediaSessionService() {
 
     private val listener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            turn++
             mediaItem?.mediaId?.let { Library.markPlayed(it) }
             save()
             suggestions.onQueueChanged()
@@ -215,10 +220,11 @@ class PlaybackService : MediaSessionService() {
         override fun post(block: () -> Unit) { handler.post(block) }
     })
 
-    /** Çalarken saniyede bir: son şarkının sonuna doğru sıradaki öneriyi koy. */
+    /** Saniyede bir: dinlenen süreyi say, son şarkının sonuna doğru sıradaki öneriyi koy. */
     private val nearEnd = object : Runnable {
         override fun run() {
             handler.postDelayed(this, 1000)
+            Stats.tick(player.currentMediaItem?.mediaId, turn, player.isPlaying, player.currentPosition, player.duration, SystemClock.elapsedRealtime())
             suggestions.nearEnd(player.isPlaying, player.duration, player.currentPosition)
         }
     }
