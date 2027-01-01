@@ -81,11 +81,11 @@ class SyncTest {
             playOnPc("yt:pc2", now - 40)
             same("pc → telefon", 702)
             var clock = 1000L
-            for (i in 0..31) { Stats.tick("x:tel", 1, true, i * 1000L, 200_000, clock); clock += 1000 }
-            same("telefon → pc, sayılınca", 703)
+            for (i in 0..36) { Stats.tick("x:tel", 1, true, i * 1000L, 200_000, clock); clock += 1000 }
+            same("telefon → pc, sayılınca (35. saniyede yazılır)", 703)
             Stats.finish()
             same("telefon → pc, bitince", 703)
-            assertEquals("31000", sql("SELECT ms FROM plays WHERE song = 'x:tel'"))
+            assertEquals("36000", sql("SELECT ms FROM plays WHERE song = 'x:tel'"))
 
             // Kaldır, bu kez bilgisayardan eşleştir.
             Sync.forget(pcId)

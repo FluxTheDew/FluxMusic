@@ -733,6 +733,7 @@ impl Me {
         if self.pairing.swap(true, Relaxed) {
             return Err("öteki cihaz başka bir eşleştirmeyle meşgul".into());
         }
+        let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(PORT);
         let r = (|| {
             let (private, public) = keypair()?;
             put_open(s, json!({"id": self.id, "name": self.name, "tag": tag(&self.id, &account), "pub": public}))?;
@@ -742,7 +743,6 @@ impl Me {
             if hex(&sha(&[&theirs, &n])) != commit {
                 return Err("güvenlik denetimi geçmedi".into());
             }
-            let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(PORT);
             let addr = SocketAddr::new(s.peer_addr().map_err(|e| e.to_string())?.ip(), port).to_string();
             let (key, code) = agreed(&shared(private, &theirs)?, [&them, &self.id], [&theirs, &public], &n);
             stats::with(|c| c.execute("INSERT OR REPLACE INTO pair VALUES (1, ?1, ?2, '', 'wait')", [&them, &name]))?;
